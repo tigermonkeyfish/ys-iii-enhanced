@@ -2,6 +2,22 @@
 
 Each version lists numbers we measured.
 
+## 0.3.0
+
+Redmont (`Scenes 0, 1`), Tigray Quarry (`Scene 17`), Tigray Mine (`Scenes 18, 19, 20, 25, 30`), Waterfall shafts (`Scenes 28, 29`), the Ilburns forest, ruins, caves and Lava Underground (`Scenes 43, 44, 45, 46, 47, 52, 59, 60, 61, 62, 63, 65, 66, 67, 68, 69, 70`), and resident 60 fps enemy, NPC, and boss sprite interpolation (`29` enemy and boss types in the Ilburns areas, including Gilan and Gyalva). Needs Redump "Ys III - Wanderers from Ys (USA)" (TGXCD1015; some dats name it "(USA) (Rev 1)"), Track 02 file 58701216 bytes, CRC32 `2438E447`, MD5 `10DDBD55A98BAF64DF1C64064EF17242`, SHA-1 `FDA4ECAB121DB0AB443956DCDF236A0F38868F73`, SHA-256 `32ae723dc05050c78a11ae1e8e3ece5d8a3a8f22ac2992baf0bac99e817d8dae`.
+
+- Output Track 02 hashes:
+  - Step 1 (`.xdelta` alone, `--no-store`): SHA-256 `624a4a8e0255a09d73a864eabf8dea794cda722b63ffdbf7d3b3ab4bcfc7f64d`, `184` of `24728` sectors changed, same length.
+  - Step 2 (full pre-built tile store, default `apply.py`): SHA-256 `6aab83b8b74dd09ea88e83a21cea640285a0719df3c494937b79ebea419b2f1f`, `585` of `24728` sectors changed (`+401` unused sectors holding the pre-built store plus `2` preload flag sectors shared with step 1), same length. Store manifest SHA-256 `c7ffa166fc629de7d0c087592cf8ffa7528cecc5c1b1db23c64241e75638f1b9`.
+- Packaging: `15`-file zip (`apply.py`, `ys-iii-enhanced-0.3.0.xdelta`, manifest JSON, `pregen/`'s `8` Python scripts, `edc130.py`, `README.md`, `LICENSE`, `CREDITS.md`); standalone `apply.py` verified under `python3` and `python3 -O` (`--no-store`, `--verify`, wrong dump refused).
+- Power-on screen: a 320x240 splash names the tier (`FULL` with an Arcade Card, `LIMITED` without); fast VRAM writes (`MWR=$50`) in the Ilburns rooms; the Mine Shaft (`Scene 19`) loads straight into its smooth layout from Continue and Load.
+- Hidden hardware-test mode: `SELECT` held while pressing `II` on the title or Continue screen runs a scripted playthrough from Redmont to the Redmont bridge on volatile save slots and never writes backup RAM (`0` backup RAM differences, `0` card RAM differences on Mesen2; `4` of `4` slot entries reached the bridge on Geargrafx at HP `100/100`, level `8`; `12` of `12` route segment ends identical across two independent power-on replays). Normal Begin and Continue are byte-for-byte the game's own (`AP_EN` off, real backup RAM load and save verified on both emulators).
+- Verification (Geargrafx and Mesen2): `disc` gate `24728` sectors with `0` EDC/ECC mismatches; `built` gate `0` unproven changed sectors on both tracks; Geargrafx `7` of `7` and Mesen2 `6` of `6` autoplay and normal-mode checks passed.
+- Hardware testing:
+  - **TurboGrafx-16 + EDFX + Krikzz Turbo EverDrive Pro (Arcade Card mode) = TESTED** (new game and the Alcino slot through the hidden run).
+  - **Burned CD-R in an optical drive with a Krikzz Turbo EverDrive Pro acting as the Arcade Card = TESTED** (full `0.3.0` scripted playthrough from the disc).
+  - **Emulators**: Geargrafx (Arcade Card and bare Super CD) and Mesen2 (Arcade CD and Super CD).
+
 ## 0.2.0
 
 Redmont (`Scenes 0, 1`), Tigray Quarry (`Scene 17`), Tigray Mine (`Scenes 18, 19, 20, 25, 30`), Waterfall shafts (`Scenes 28, 29`), and resident 60 fps enemy, NPC, and boss sprite interpolation. Needs Redump "Ys III - Wanderers from Ys (USA)" (TGXCD1015; some dats name it "(USA) (Rev 1)"), Track 02 file 58701216 bytes, CRC32 `2438E447`, MD5 `10DDBD55A98BAF64DF1C64064EF17242`, SHA-1 `FDA4ECAB121DB0AB443956DCDF236A0F38868F73`, SHA-256 `32ae723dc05050c78a11ae1e8e3ece5d8a3a8f22ac2992baf0bac99e817d8dae`.
@@ -9,7 +25,7 @@ Redmont (`Scenes 0, 1`), Tigray Quarry (`Scene 17`), Tigray Mine (`Scenes 18, 19
 - Output Track 02 hashes:
   - Step 1 (`.xdelta` alone, `--no-store`): SHA-256 `b0bcce31177c8a648c43f04b50b95db35cec79757c76f5e6e3f9a18cb274f2ff`, `106` of `24728` sectors changed, same length.
   - Step 2 (full pre-built tile store, default `apply.py`): SHA-256 `c0a2e1b2ab71197f8715f1e5f79fef826c22b81a2e8dc24609c198473c6a116d`, `507` of `24728` sectors changed (`+401` unused sectors holding the pre-built store plus `2` preload flag sectors shared with step 1), same length.
-- Packaging: `15`-file zip (`apply.py`, `ys-iii-enhanced-0.2.0.xdelta`, manifest JSON, `pregen/`'s `8` Python scripts, `edc130.py`, `README.md`, `LICENSE`, `CREDITS.md`); standalone `apply.py` verified under `python3` and `python3 -O` (`--no-store`, `--verify`, wrong dump refused).
+- Packaging: `15`-file zip (`apply.py`, `ys-iii-enhanced-0.3.0.xdelta`, manifest JSON, `pregen/`'s `8` Python scripts, `edc130.py`, `README.md`, `LICENSE`, `CREDITS.md`); standalone `apply.py` verified under `python3` and `python3 -O` (`--no-store`, `--verify`, wrong dump refused).
 - Hardware requirement & boot: Arcade Card required at boot (halts cleanly with a message when absent, tested in Geargrafx and Mesen2). Preload/clear block moves at the `Super CD-ROM²` `RUN` transition split into 256-byte chunks: `0` of `36` vertical jitter frames across `7` aligned boot timings in Geargrafx.
 - Parallax, sprites & parity:
   - Redmont castle gate (`Scene 0`) added cleanly alongside Redmont street (`Scene 1`), eliminating `0.1.0`'s VRAM pool leftover and shop-module activity (`0` stale pool words on Geargrafx and Mesen2).

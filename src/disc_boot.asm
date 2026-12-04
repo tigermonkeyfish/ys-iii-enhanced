@@ -15,6 +15,10 @@ SBANK    = $7D
 SBORG    = $C400
 MODSECS  = 4
 BIAS     = 64
+	.ifndef AUTOPLAY
+AUTOPLAY  = 0
+AP_VBLANK = 0
+	.endif
 
 ; the stub bank's entries (JMP table at SBORG + 3k; xcall takes the low byte)
 XW       = 0            ; the main loop's wait: carry clear, return now (a pass started); carry set, wait until FRAMES leaves t0
@@ -45,6 +49,7 @@ bstate:	.db 0
 
 ; ---------------------------------------------------------------- the boot test: in the halt slot
 bootchk:	lda #HALTSEC
+	cly
 	jsr rdm
 	bne bootchk
 	jmp $A000
@@ -58,11 +63,12 @@ tl       = bootchk + 6  ; ... as its last row returned
 nr       = bootchk + 7  ; 0: a span of the module's rows to count (row 0 to tl); bit 7: counted already
 t0ok     = bootchk + 8  ; (waitfix without the stub bank, the quarry's) t0 holds this pass's frame
 te       = bootchk + 9
+ap_en    = bootchk + 10 ; $80 when hidden Autoplay + Virtual BRAM armed on boot splash, $00 normal
 
 rdm:	phx
 	sta <$FE                ; _cl _ch _dl: the first sector
 	stz <$FC
-	stz <$FD
+	sty <$FD
 	lda #1                  ; _dh 1: to local memory at _bx, _al sectors
 	sta <$FF
 	lda #MODSECS
@@ -87,10 +93,11 @@ leave:	lda curmod
 	stz prev
 	sta curmod
 	bra leave
-.s:
+.s:	stz rowgame
+	stz curblk
 .x:	rts
 
-; ---------------------------------------------------------------- the block loader's entry (its body: xl, in the stub bank)
+; ---------------------------------------------------------------- the block loader's entry (directory scan & loading: xl in the stub bank)
 areaload:	cmp #16
 	bcc .orig
 	bit #1
@@ -103,29 +110,11 @@ areaload:	cmp #16
 	jsr leave               ; at every area load
 	pla
 	pha
-	ldx #NMOD
-.f:	dex
-	bmi .out
-	cmp dblk,x
-	bne .f
-	tma #5
-	pha
+	tay                     ; block number in Y (xcall preserves X and Y)
 	lda #XL
-	jsr xcall               ; its banks read, MPR5 its bank; carry set: a read failed (Z set: no stub bank, no module)
-	beq .none
-	bcs .none
-	phx
-	lda dgen
-	jsr $A006               ; modinit (may take frames: the screen is dark during the area load)
-	plx
-	lda dbank,x
-	sta curmod
-.none:	pla
-	tam #5
-	pla                     ; (the block: every row of it, down to the first, which is in charge)
-	pha
-	bra .f
-.out:	pla
+	jsr xcall               ; scan directory and load rows in SBANK (Z set: no stub bank, no module)
+	pla
+	sta curblk
 	plx
 	bra .orig
 
@@ -220,6 +209,27 @@ band:	stz bstate
 	rts
 
 satskip:	.db 0
+objslot:	lda smact
+	beq .raw
+	lda $3097,x
+	bit #$04
+	bne .go
+	cpx <$85
+	beq .go
+.raw:	lda $3053,x
+	rts
+.go:	lda #XS
+	jsr xcall
+sfr	= * + 1
+	lda #0
+	rts
+smon:	.db 0
+smact:	.db 0
+sb_lfr:	.db 0
+sb_df2:	stx sb_lfr
+	cmp #3
+	rts
+curblk:	.db 0
 end1:
 
 	.org $5F47
@@ -239,7 +249,7 @@ rowstub:	lda ROWCNT              ; (as before the timing model)
 	beq .orig
 	tma #5
 	pha
-	lda curmod
+.rm:	lda curmod
 	tam #5
 	jsr $A000
 	pla
@@ -298,16 +308,26 @@ objpass:	pha
 	jsr xcall
 	pla
 	jmp $E0AE
-objslot:	lda #XS
-	jsr xcall
-sfr	= * + 1
-	lda #0
-	rts
+sb_df1:	tax
+	sec
+	sbc sb_lfr
+	jmp sb_df2
 
 bandn:	lda bstate
 	beq .g
 	jmp band
 .g:	jmp $4B40
+	.if AUTOPLAY
+ap_joy:	jsr $E063
+	tma #4
+	pha
+	lda #$81
+	tam #4
+	jsr AP_VBLANK
+	pla
+	tam #4
+	rts
+	.endif
 end2:
 
 	.org $5FFF
@@ -325,32 +345,35 @@ rowgame:	.db 0
 	jmp sbobj_slot
 	jmp sb_sync
 	jmp sb_enter17
-tmp:	.db 0
+dmask:	.dw 0
+blk:	.db 0
+	.include "dirdl.inc"      ; dl only (when WIDEMOD=0, dsbk is unused)
 
 sbgo:	pha
 	phx
-	lda #$A0
-	sta .zt + 4
-	ldx #$20
-.zt:	tai zz, $A000, $0100
+	clx
+.zt:	tai dmask, $A000, 32
+	lda .zt + 3
+	clc
+	adc #32
+	sta .zt + 3
+	bcc .z0
 	inc .zt + 4
-	dex
+.z0:	dex
 	bne .zt
 	plx
 	pla
 	jmp $20F8
-zz:	.dw 0
 
-; The area loader's body (from areaload, X = the module's directory row; MPR5 free): its banks from disc the first time (or
-; after a module that wrote them), MPR5 its code bank, dgen moved on when it is not the module that ran last. Carry set: a read
-; failed. At every entry the rows whose code banks this module writes (dkill, from src/modules.json's banks: mkdisc) are marked
-; to be read again, and the stub bank (dsbk) when its data reach SBANK; a module's rows (dsame: one per block) arrive together.
-dsec:
-	.include "dirsec.inc"
-dmark:	sta tmp                 ; dl = Y for every row whose bit is set in A
-	phx
+dmark:	phx                     ; A = mask lo, Y = mask hi, C = value (0 or 1); keeps X
+	sta dmask
+	sty dmask + 1
+	cla
+	rol a
+	tay
 	clx
-.l:	lsr tmp
+.l:	lsr dmask + 1
+	ror dmask
 	bcc .n
 	tya
 	sta dl,x
@@ -359,35 +382,47 @@ dmark:	sta tmp                 ; dl = Y for every row whose bit is set in A
 	bne .l
 	plx
 	rts
+
 xl:
 	jsr sb_sync
+	sty blk
+	tma #5
+	pha
+	ldx #NMOD
+.f:	dex
+	bmi xl_out
+	lda blk
+	cmp dblk,x
+	bne .f
 	lda dl,x
 	bne .in
 	cpx #D2MOD              ; the module with a cold bank (its code at MPR6 while it runs): that bank first, then its own; dl only when both arrived
 	bne .one
-	.if D3BANK                ; (with a second cold bank, mkdisc "bank3" at D2SEC + 4: both in one read of 8 sectors, rd8)
+	.if D3BANK              ; (with a second cold bank, mkdisc "bank3" at D2SEC + 4: both in one read of 8 sectors, rd8)
 	jsr rd8
+	bcs .f
 	.else
 	lda #D2BANK
 	tam #5
-	lda #D2SEC
+	lda #LOW(D2SEC)
+	ldy #HIGH(D2SEC)
 	jsr rdm
+	bne .f
 	.endif
-	bne .no
 .one:	lda dbank,x
 	tam #5
-	lda dsec,x
+	lda dsecl,x
+	ldy dsech,x
 	jsr rdm
-	bne .no
-	lda dsame,x             ; (every row of this module)
-	ldy #1
+	bne .f
+	lda dsamel,x            ; (every row of this module)
+	ldy dsameh,x
+	sec
 	jsr dmark
-.in:	lda dkill,x             ; the rows whose code this module's banks overwrite: read again at their next entry
-	cly
+.in:	lda dkilll,x            ; the rows whose code this module's banks overwrite: read again at their next entry
+	ldy dkillh,x
+	clc
 	jsr dmark
-	lda dsbk,x
-	beq .nw
-	stz sbok                ; (its data reach the stub bank: read again by leave at the next area load)
 .nw:	lda dbank,x
 	tam #5
 	cmp lastmod
@@ -395,12 +430,15 @@ xl:
 	sta lastmod
 	inc dgen
 .same:
-	stz wi                  ; (bootchk's byte as the boot left it)
-	lda #$FF
-	sta nr
-	clc
-	rts
-.no:	sec
+	phx
+	lda dgen
+	jsr $A006               ; modinit (may take frames: the screen is dark during the area load)
+	plx
+	lda dbank,x
+	sta curmod
+	bra .f
+xl_out:	pla
+	tam #5
 	rts
 
 xw:
@@ -421,10 +459,11 @@ rd8:	phx
 	lda #D4BANK
 	tam #5
 	.endif
-	lda #D2SEC
+	lda #LOW(D2SEC)
 	sta <$FE
 	stz <$FC
-	stz <$FD
+	lda #HIGH(D2SEC)
+	sta <$FD
 	lda #1
 	sta <$FF
 	.if D4BANK
@@ -437,29 +476,27 @@ rd8:	phx
 	lda #$60
 	sta <$FB
 	jsr CD_READ
-	cmp #0
-	bne .x
+	tay
+	bne .bad
 	lda $6000
 	cmp #$4C
-	bne .x
+	bne .bad
 	lda $8000
 	cmp #$4C
 	.if D4BANK
-	bne .x
+	bne .bad
 	lda $A000
 	cmp #$4C
 	.endif
-.x:	php                     ; (the banks and X back; Z as compared)
-	pla
-	sta <$FA                ; (a scratch byte of the call's own arguments)
-	pla
+	beq .ok
+.bad:	sec                     ; (banks and X back; Carry clear = OK, Carry set = fail)
+	bra .r
+.ok:	clc
+.r:	pla
 	tam #4
 	pla
 	tam #3
 	plx
-	lda <$FA
-	pha
-	plp
 	rts
 	.endif
 	.include "sbobj.inc"
@@ -471,6 +508,7 @@ send:
 	.bank 2
 	.org $C800
 	.include "sbobj_b.inc"
+	.include "dirsec.inc"
 send2:
 	.if (send2 > $CC00)
 	.fail "SBPART2 overflow"

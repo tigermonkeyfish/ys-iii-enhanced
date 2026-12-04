@@ -1,12 +1,24 @@
 
 	.db $A5, $5A
+	jmp p2_pass
+p2_clr:	clx
+.plp:	stz SB_BSS,x
+	stz SB_BSS+$100,x
+	stz SB_BSS+$200,x
+	stz SB_BSS+$300,x
+	dex
+	bne .plp
+	rts
 p2_pass:
+	stz smact
 	stz SB_AHIT
 	lda SB_SCENE
 	cmp #24
 	beq .emapi
 	cmp #32
 	beq .emapi
+	lda SB_WIN
+	bne .ego
 	ldy <$84
 	cpy #24
 	bcs .emapi
@@ -18,20 +30,6 @@ p2_pass:
 .el:	ldx SB_ENTSL,y
 	cpx #$44
 	bcs .enx
-	lda SB_SCENE
-	cmp #24
-	bne .e32
-	cpy #9                  ; Dulan body entity 9
-	beq .eboss
-.e32:	cmp #32
-	bne .eflg
-	cpy #12                 ; Elefeir body entity 12
-	bne .eflg
-.eboss:	lda O_DT,x
-	ora #$80
-	bra .eset
-.eflg:	lda O_DT,x
-	bmi .enx
 	lda SB_ENTFL,y          ; bit 6 ($40) = non-combat NPC/item; bits 7|5 ($A0) = dying | sword-hit
 	bit #$40
 	bne .enx
@@ -39,17 +37,45 @@ p2_pass:
 	beq .enx
 	lda O_DT,x
 	ora #$40
-.eset:	sta O_DT,x
+	sta O_DT,x
 .enx:	dey
 	bpl .el
+	lda SB_SCENE
+	ldx SB_ENTSL+9
+	cmp #24
+	beq .eboss
+	cmp #32
+	bne .ego
+	ldx SB_ENTSL+12
+.eboss:	cpx #$44
+	bcs .ego
+	lda O_DT,x
+	ora #$80
+	sta O_DT,x
+.ego:
 
-; Process all 68 object slots (67..0); keep X in X on empty-slot fast path
+; Process all 68 object slots (67..0); empty slots exit on beq before masking
 	ldx #67
 .klp:	lda SB_OCLS,x
-	cmp #$A4
-	bne .kskip
-	cpx <$85
 	beq .kskip
+	and #$77                ; ignore bit 7 (active) and bit 3 (hidden/cutscene)
+	cpx <$85
+	bne .knad
+	ldy SB_WIN
+	beq .kskip
+	eor #$04
+.knad:	cmp #$24
+	bne .kskip
+.kchk:	lda SB_OXL,x            ; cull off-screen slots (screen X outside [-128..+383], Y outside [-256..+511])
+	asl a
+	lda SB_OXH,x
+	adc #0
+	cmp #2
+	bcs .kskip
+	lda SB_OYH,x
+	inc a
+	cmp #3
+	bcs .kskip
 	lda O_DT,x
 	bpl .kact
 .kskip:	lda O_DT,x
@@ -89,59 +115,34 @@ p2_pass:
 	and #$3F
 	sta O_DT,x
 	bne .kdelta
-	lda SB_DXL
-	sta O_WL,x
-	lda SB_DXH
-	sta O_WH,x
-	lda SB_DYL
-	sta O_WL+$44,x
-	lda SB_DYH
-	sta O_WH+$44,x
-.ksnap:	stz O_LAG,x
-	stz O_LAG+$44,x
-	stz O_LEAD,x
-	stz O_LEAD+$44,x
-	stz O_OFF,x
-	stz O_OFF+$44,x
-	lda #16
-	sta O_DT,x
-	sta O_DT+$44,x
-	cpx #16
-	bcs .knx
-	stz O_VFR,x
-	stz S_FR,x
-	stz S_DT,x
-	bra .knx
+	lda #$40
+	sta SB_SIGN
 
 .kdelta:
-	; dwx = new_wx - prev_wx, store new_wx
-	ldy SB_DXL
-	tya
+	cly                     ; Y=0: X axis (O_WL/WH, SB_DXL/H); Y=2: Y axis (O_WL/WH+$44, SB_DYL/H)
+.kdl:	lda SB_DXL,y
+	pha
 	sec
 	sbc O_WL,x
-	sta SB_DXL
-	tya
+	sta SB_DXL,y
+	pla
 	sta O_WL,x
-	ldy SB_DXH
-	tya
+	lda SB_DXH,y
+	pha
 	sbc O_WH,x
-	sta SB_DXH
-	tya
+	sta SB_DXH,y
+	pla
 	sta O_WH,x
-	; dwy = new_wy - prev_wy, store new_wy
-	ldy SB_DYL
 	tya
-	sec
-	sbc O_WL+$44,x
-	sta SB_DYL
-	tya
-	sta O_WL+$44,x
-	ldy SB_DYH
-	tya
-	sbc O_WH+$44,x
-	sta SB_DYH
-	tya
-	sta O_WH+$44,x
+	bne .kd_done
+	txa
+	clc
+	adc #$44
+	tax
+	ldy #2
+	bra .kdl
+.kd_done:
+	ldx SB_K
 
 	; Cross-axis snap checks
 	lda SB_SIGN
@@ -153,24 +154,21 @@ p2_pass:
 	lda SB_OXL,x
 	sec
 	sbc SB_OXL,y
-	sta SB_TMP
+	pha
 	lda SB_OXH,x
 	sbc SB_OXH,y
-	tay
-	lda SB_TMP
+	sta SB_TMP
+	pla
 	clc
 	adc #23
-	pha
-	tya
+	tay
+	lda SB_TMP
 	adc #0
-	bne .admiss
-	pla
-	cmp #47
-	bcc .go_snap
-	bra .rngx
+	bne .rngx
+	cpy #47
+	bcs .rngx
 .go_snap:
 	jmp .ksnap
-.admiss:	pla
 
 .rngx:	; dwx in [-32..+32] iff 0 <= (dwx + 32) < 65; |dwx|==32 also requires O_DT[x] <= 8
 	lda SB_DXL
@@ -182,9 +180,8 @@ p2_pass:
 	bne .go_snap
 	cpy #65
 	bcs .go_snap
-	cpy #0
-	beq .chk32
-	cpy #64
+	tya
+	bit #$3F
 	bne .rngy
 .chk32:	lda O_DT,x
 	cmp #9
@@ -204,7 +201,7 @@ p2_pass:
 	; Run shared 8-bit Q5.2 axis smoother for X (slot k) and Y (slot k+$44)
 	lda SB_DXL
 	jsr up_axis
-	lda SB_K
+	txa
 	clc
 	adc #$44
 	tax
@@ -216,11 +213,10 @@ p2_pass:
 	bcs .go_nx
 	lda SB_SCENE
 	cmp #24
-	bne .spclr
+	bne .go_nx
 	lda SB_OYL,x
-	cmp #8
-	bne .spclr
-	lda SB_OYH,x
+	eor #8
+	ora SB_OYH,x
 	bne .spclr
 	lda SB_OFR,x
 	cmp #16
@@ -232,13 +228,8 @@ p2_pass:
 	bne .schk
 	lda SB_OFR,x
 	sta S_FR,x
-	lda #7
+.s7:	lda #7
 	sta S_DT,x
-	stz O_VFR,x
-.go_nx:	jmp .knx
-
-.spclr:	stz S_FR,x
-	stz S_DT,x
 	stz O_VFR,x
 	bra .go_nx
 
@@ -248,28 +239,41 @@ p2_pass:
 	sta S_FR,x
 	stz S_DT,x
 	ldy O_VFR,x
-	bne .srun
+	bne .sstep              ; (S_DT was just cleared: an even count, so the frame advances)
 	sta O_VFR,x             ; sync first frame cleanly without immediate double-advance
 	bra .sinc
 .ssame:	lda S_DT,x
 	cmp #6
-	bcc .srun
-	lda #7
-	sta S_DT,x
-	stz O_VFR,x
-	bra .go_nx
-.srun:	lda S_DT,x
-	bit #1
-	bne .sinc
-	lda O_VFR,x
+	bcs .s7
+	lsr a                   ; odd counts hold the frame (30 Hz)
+	bcs .sinc
+.sstep:	lda O_VFR,x
 	inc a
-	cmp #24
-	bcc .svok
-	lda #16
-.svok:	sta O_VFR,x
+	and #7
+	ora #16
+	sta O_VFR,x
 .sinc:	inc S_DT,x
+	inc smact
 	bra .go_nx
+.spclr:	stz S_FR,x
+	stz S_DT,x
+	stz O_VFR,x
+.go_nx:	jmp .knx
+; Snap: drop all lag and lead, both axes, and restart the pass counters
+.ksnap:	stz O_LAG,x
+	stz O_LAG+$44,x
+	stz O_LEAD,x
+	stz O_LEAD+$44,x
+	stz O_OFF,x
+	stz O_OFF+$44,x
+	lda #16
+	sta O_DT,x
+	sta O_DT+$44,x
+	cpx #16
+	bcs .go_nx
+	bra .spclr
 
+	.db 32
 rtab:	.db 32, 16, 11, 8, 7, 6, 5, 4, 4, 4, 3, 3, 3, 3, 3, 2
 
 ; ---------------------------------------------------------------- shared axis update (X = axis slot, A = signed dw)
@@ -285,7 +289,12 @@ up_axis:
 .dtok:	sta O_DT,x
 	lda SB_DW
 	bne .u_nz
-	jmp .decay
+	lda O_LAG,x
+	ora O_LEAD,x
+	bne .godec
+.zoff:	stz O_OFF,x             ; no lag and no lead: no offset
+	rts
+.godec:	jmp .decay
 .u_nz:	bpl .pos
 	eor #$FF
 	inc a
@@ -294,7 +303,7 @@ up_axis:
 	bcs .hop
 	stz O_LAG,x             ; |dw| < 6: native fine step passes straight through
 	stz O_LEAD,x
-	jmp .pub
+	bra .zoff
 
 .hop:	lda SB_DP
 	sta O_DT,x
@@ -313,29 +322,24 @@ up_axis:
 .nudge:	lda SB_PREVDT
 	cmp #16
 	bcs .rate
-	lda SB_DW
-	bmi .nneg
 	lda O_LEAD,x
+	ldy SB_DW
+	bmi .nneg
 	cmp #3
 	beq .rate
 	inc a
-	sta O_LEAD,x
-	bra .rate
-.nneg:	lda O_LEAD,x
-	cmp #$FD
+	bra .nset
+.nneg:	cmp #$FD
 	beq .rate
 	dec a
-	sta O_LEAD,x
+.nset:	sta O_LEAD,x
 
 .rate:	lda SB_PREVDT
-	bne .dt1
-	lda #1
-.dt1:	cmp #17
+	cmp #17
 	bcc .dt2
 	lda #16
-.dt2:	dec a
-	tay
-	lda rtab,y
+.dt2:	tay
+	lda rtab-1,y
 	sta SB_TMP
 	lda SB_ADW
 	clc
@@ -344,7 +348,7 @@ up_axis:
 	lsr a
 	lsr a
 	tay
-	lda #0
+	cla
 .rmul:	clc
 	adc SB_TMP
 	dey
@@ -354,47 +358,37 @@ up_axis:
 	lda #64
 .rset2:	sta O_RATE,x
 
-	; O_LAG,x = clamp(O_LAG,x + dw * 4, -127, +127)
-	ldy #0
+	; O_LAG,x = clamp(O_LAG,x + dw * 4, -127, +127); |dw| <= 32 so dw*4 high byte is 0 or $FF, sum in [-255..+255]
+	cly
 	lda O_LAG,x
 	bpl .lp
 	dey
-.lp:	sty SB_SIGN
-	lda SB_DW
+.lp:	lda SB_DW
 	asl a
+	asl a
+	clc
+	adc O_LAG,x
 	pha
-	lda #0
+	tya
 	ldy SB_DW
 	bpl .sp
 	dec a
-.sp:	sta SB_TMP
-	pla
-	asl a
-	rol SB_TMP
-	clc
-	adc O_LAG,x
-	tay
-	lda SB_TMP
-	adc SB_SIGN
+.sp:	adc #0
 	bmi .chkmin
-	bne .cmax
-	cpy #$80
-	bcc .lok
-.cmax:	ldy #$7F
+	pla
+	bpl .lok
+	lda #$7F
 	bra .lok
 .chkmin:
-	cmp #$FF
-	bne .cmin
-	cpy #$81
+	pla
+	cmp #$81
 	bcs .lok
-.cmin:	ldy #$81
-.lok:	tya
-	sta O_LAG,x
+	lda #$81
+.lok:	sta O_LAG,x
 
-.decay:	lda O_LAG,x
+.decay:	ldy SB_DP
+	lda O_LAG,x
 	beq .dlead
-	ldy SB_DP
-	cmp #0
 	bmi .dneg
 .dp_pos:
 	sec
@@ -410,7 +404,7 @@ up_axis:
 	dey
 	bne .dneg
 	bra .slag
-.zlag:	lda #0
+.zlag:	cla
 .slag:	sta O_LAG,x
 
 .dlead:	lda O_DT,x
@@ -420,28 +414,25 @@ up_axis:
 	beq .pub
 	bmi .dlneg
 	dec a
-	bra .dlst
+	bra .slead
 .dlneg:	inc a
-.dlst:	sta O_LEAD,x
+.slead:	sta O_LEAD,x
 
 .pub:	lda O_LAG,x
-	bmi .pneg
-	clc
+	bpl .ppos
+	eor #$FF
+	inc a
+.ppos:	clc
 	adc #2                  ; nearest-pixel rounding: (abs_lag + 2) >> 2
 	lsr a
 	lsr a
-	sta SB_TMP
-	lda O_LEAD,x
-	sec
-	sbc SB_TMP
-	bra .pst
-.pneg:	eor #$FF
+	ldy O_LAG,x
+	bmi .padd
+	eor #$FF
 	inc a
-	clc
-	adc #2
-	lsr a
-	lsr a
-	clc
+.padd:	clc
 	adc O_LEAD,x
-.pst:	sta O_OFF,x
-	rts
+	sta O_OFF,x
+	beq .prts
+	inc smact
+.prts:	rts

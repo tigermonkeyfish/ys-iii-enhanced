@@ -30,7 +30,7 @@ import sys
 from pathlib import Path
 
 EXPECTED = "32ae723dc05050c78a11ae1e8e3ece5d8a3a8f22ac2992baf0bac99e817d8dae"
-PATCH_NAME = "ys-iii-enhanced-0.2.0.xdelta"
+PATCH_NAME = "ys-iii-enhanced-0.3.0.xdelta"
 STORE_NAME = PATCH_NAME[:-len(".xdelta")] + ".store.json"       # the second step's manifest, beside the patch
 STEP_FAILED = 3
 

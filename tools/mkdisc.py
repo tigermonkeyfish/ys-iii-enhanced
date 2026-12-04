@@ -28,6 +28,8 @@ CFG = json.loads((ROOT / "src/modules.json").read_text())
 SITES = {k: (v["sector"], v["offset"], v["sha256_16"]) for k, v in CFG["hook_sites"].items()}
 HOOKS = (("block_load", "areaload"), ("row_draw", "rowstub"), ("vsync_wait", "waitfix"), ("satb_req", "satstub"), ("satb_wait", "satwait"), ("vram_alloc", "allocstub"), ("satb_top", "objpass"), ("obj_emit", "objslot"))
 HALTSEC, SLOT = 158, 4
+FREE = {162} | set(range(177, 179)) | set(range(190, 194)) | set(range(213, 226)) | set(range(242, 258)) | set(range(438, 450))
+FREE_TAIL = set(range(12000, 12264))               # Copy-0-only module sectors inside free_runs.pregen_store
 RUN1, RUN2 = (0x6BA, 0x800), (0x1F47, 0x2000)     # own: stub byte offsets in resident bank
 SBPART, SBPART2 = (0x2400, 0x2800), (0x4800, 0x4C00)     # own: stub bank image offsets
 HALTMAX, PGFLAG_OFF = 0x400, 0x3FF
@@ -35,7 +37,7 @@ SBPIECE, SBRA = (0x6D0, 0x800), (0x000, 0x400)     # own: stub bank module piece
 SBANK = 0x7D
 COLD, COLD3, COLD4 = 2, 3, 4
 CHUNK3B, CHUNK4B, CHUNK5B, CHUNK6B, CHUNK7B = 3, 4, 5, 6, 7
-CODE_BANKS = {0x7B, 0x7C, 0x7D, 0x7E, 0x7F}        # own: CD RAM code bank pool
+CODE_BANKS = {0x7A, 0x7B, 0x7C, 0x7D, 0x7E, 0x7F}        # own: CD RAM code bank pool
 DATA_BANKS = set(range(0x69, 0x7B))                # own: CD RAM data bank range
 WIDE = 0x68
 CARD_M = {0x69} | set(range(0x6B, 0x77))           # own: module bank window range
@@ -61,6 +63,26 @@ def put(trk, sector, off, data, changed):
         trk[base + off:base + off + k] = data[i:i + k]
         changed.add(sector)
         i, sector, off = i + k, sector + 1, 0
+
+
+def mod_spans(m, rblob):
+    """Return [(label, sector_range, payload)] of every sector span placed for module m."""
+    spans = [("sector", range(m["sector"], m["sector"] + m["count"]), rblob + bytes(m["count"] * USER - len(rblob)))]
+    for ck, sk, lbl in (("_cold", "sector2", "cold bank"), ("_cold3", "sector3", "second cold bank"), ("_cold4", "sector4", "third cold bank")):
+        if m.get(ck):
+            spans.append((lbl, range(m[sk], m[sk] + SLOT), m[ck] + bytes(SLOT * USER - len(m[ck]))))
+    if m.get("_self_cold"):
+        spans.append(("self_cold", range(m["self_cold"], m["self_cold"] + SLOT), m["_self_cold"] + bytes(SLOT * USER - len(m["_self_cold"]))))
+    if m.get("_self_cold2"):
+        spans.append(("self_cold2", range(m["self_cold2"], m["self_cold2"] + SLOT), m["_self_cold2"] + bytes(SLOT * USER - len(m["_self_cold2"]))))
+    if m.get("chunk"):
+        spans.append(("chunk", range(m["chunk"], m["chunk"] + 1), m["_chunk"]))
+    if m.get("chunk2"):
+        spans.append(("chunk2", range(m["chunk2"], m["chunk2"] + 1), m["_chunk2"] + bytes(USER - len(m["_chunk2"]))))
+    for ck in ("chunk3", "chunk4", "chunk5", "chunk6", "chunk7"):
+        if m.get(ck):
+            spans.append((ck, range(m[ck], m[ck] + 2), m["_" + ck] + bytes(2 * USER - len(m["_" + ck]))))
+    return spans
 
 
 def assemble(src, build, banks=None, defs=None):
@@ -154,7 +176,7 @@ def site_proofs(m, blob, trk, simg, build):
 
 def overflow_check(m, banks):
     name = m["name"]
-    over = {b: u for b, (u, _f) in banks.items() if u and b > (1 if m.get("chunk") else 0)
+    over = {b: u for b, (u, _f) in banks.items() if u and b > (2 if m.get("self_cold2") else (1 if m.get("chunk") or m.get("self_cold") else 0))
             and not (b == COLD and m.get("bank2")) and not (b == COLD3 and m.get("bank3"))
             and not (b == CHUNK3B and m.get("chunk3")) and not (b == CHUNK4B and m.get("chunk4"))
             and not (b == CHUNK5B and m.get("chunk5")) and not (b == CHUNK6B and m.get("chunk6"))
@@ -169,7 +191,8 @@ def overflow_check(m, banks):
 
 def module_blob(m, build):
     banks = {}
-    img, sym = assemble(ROOT / m["source"], build, banks)
+    pdefs = dict(m.get("_pdefs", {}))
+    img, sym = assemble(ROOT / m["source"], build, banks, pdefs)
 
     def ovl(bk, org_k, len_k):
         org, n = sym[org_k], sym[len_k]
@@ -179,7 +202,7 @@ def module_blob(m, build):
     ovs = [(k, b, o, l, s_) for k, b, o, l, s_ in (("chunk5", CHUNK5B, "C6RAM", "C6LEN", "C6SUM"),
                                                   ("chunk6", CHUNK6B, "C7RAM", "C7LEN", "C7SUM"),
                                                   ("chunk7", CHUNK7B, "C8RAM", "C8LEN", "C8SUM")) if m.get(k)]
-    defs = {}
+    defs = dict(pdefs)
     if "CBKEY" in sym and sym["CBKEY"] == 0:
         cbkey = int.from_bytes(hashlib.sha256(img).digest()[:2], "little") or 1
         defs["CBKEY"] = f"${cbkey:04X}"
@@ -250,6 +273,16 @@ def module_blob(m, build):
             cb = cb[:max((i for i, b in enumerate(cb) if b != 0xFF), default=-1) + 1]
             assert cb[:1] == b"\x4C" and len(cb) <= SLOT * USER
             m[ck] = cb
+    if m.get("self_cold"):
+        raw1 = img[0x2000:0x4000] if len(img) >= 0x4000 else b""
+        sc = raw1[:max((i for i, b in enumerate(raw1) if b != 0xFF), default=-1) + 1]
+        assert sc[:1] == b"\x4C" and 0 < len(sc) < 0x2000 and len(sc) <= SLOT * USER, f"{m['name']}: self_cold bank"
+        m["_self_cold"] = sc
+    if m.get("self_cold2"):
+        raw2 = img[0x4000:0x6000] if len(img) >= 0x6000 else b""
+        sc2 = raw2[:max((i for i, b in enumerate(raw2) if b != 0xFF), default=-1) + 1]
+        assert sc2[:1] == b"\x4C" and 0 < len(sc2) < 0x2000 and len(sc2) <= SLOT * USER, f"{m['name']}: self_cold2 bank"
+        m["_self_cold2"] = sc2
     m["_sym"] = sym
     return blob
 
@@ -310,10 +343,11 @@ def preload_syms(mods, rows, build, sym):
                f"PGB = ${qsym['q8hdr']:04X}\nPGBLEN = {qsym['cup1'] - qsym['q8hdr']}\nBS_P5 = ${qsym['bs_p5']:04X}\nBS_PB = ${qsym['bs_pb']:04X}\nBS_LK = ${qsym['bs_lk']:04X}\n" if q.get("chunk7") and "pgfast" in qsym else "PGSEC = 0\n"))
 
 
-def halt_blob(mods, build, sym, sbpart, rows, sbpart2=b""):
-    (build / "haltsyms.inc").write_text(f"SBOK = ${sym['sbok']:04X}\nSBANK = ${sym['SBANK']:02X}\nSBGO = ${sym['sbgo']:04X}\n" + preload_syms(mods, rows, build, sym) + CARDSYMS)
-    img, _ = assemble(ROOT / "src/syscard_halt.asm", build)
+def halt_blob(mods, build, sym, sbpart, rows, sbpart2=b"", ap=None):
+    (build / "haltsyms.inc").write_text(f"SBOK = ${sym['sbok']:04X}\nSBANK = ${sym['SBANK']:02X}\nSBGO = ${sym['sbgo']:04X}\nAP_EN = ${sym['ap_en']:04X}\n" + preload_syms(mods, rows, build, sym) + CARDSYMS)
+    img, _ = assemble(ROOT / "src/syscard_halt.asm", build, defs=({"AUTOPLAY": "1", "APSEC": str(ap[0]), "APN": str(ap[1])} if ap else None))
     code1 = img[0x800:0x1000].rstrip(b"\xff") if len(img) > 0x800 else b""
+    code2 = img[0x1400:0x2000].rstrip(b"\xff") if len(img) > 0x1400 else b""
     code = img[:0x400].rstrip(b"\xff")
     assert code[0] == 0x4C and len(code) <= HALTMAX
     slot = code + bytes(HALTMAX - len(code)) + sbpart
@@ -327,6 +361,8 @@ def halt_blob(mods, build, sym, sbpart, rows, sbpart2=b""):
         slot = slot + bytes(0xC00 - len(slot)) + ras[0]
     if sbpart2:
         slot = slot + bytes(0x1000 - len(slot)) + sbpart2
+    if code2:
+        slot = slot + bytes(0x1400 - len(slot)) + code2
     return slot
 
 
@@ -346,7 +382,7 @@ def write_disc(out, cue, dt, patched_bytes):
     shutil.copyfile(ROOT / ".local/disc.cue", out / "disc.cue")
 
 
-def build_store_disc(out, cue, dt, patched, m, pd):
+def build_store_disc(out, cue, dt, patched, m, pd, used=None):
     sys.path.insert(0, str(ROOT / "tools/pregen"))
     import storestep
     fr = CFG["free_runs"]["pregen_store"]
@@ -354,6 +390,7 @@ def build_store_disc(out, cue, dt, patched, m, pd):
     a = out / dt["file"].name
     flags = [HALTSEC + 1, HALTSEC + 1 + MIRROR]
     mf = storestep.release_manifest(str(orig), str(a), m["_cbkey"], m.get("_seam"), pd, flags, PGFLAG_OFF, (fr["sector"], fr["count"]), notice=storestep.NOTICE)
+    assert not used or not (set(used) & set(range(m["_pgsec"], pd + mf["store"]["sectors"]))), "module sectors overlap PGSEC..store"
     man = out.parent / f"{out.name}.store.json"
     man.write_text(storestep.dump_manifest(mf))
     man_sha = hashlib.sha256(man.read_bytes()).hexdigest()
@@ -374,6 +411,66 @@ def build_store_disc(out, cue, dt, patched, m, pd):
     print(f"{bdir}: store disc (sha256 {hb}); manifest {man.name} (sha256 {man_sha})")
 
 
+# (sector, byte, routine, prefix, SHA-256 of the 16 original bytes there): the save routines the Autoplay's Virtual BRAM stands in for
+AP_BRAM_SITES = (
+    (3,    0x0c2, "write", "vbm3",  "e283898b3b640d9234803da84ed14a153c2d33ae3b54daa36402e9ff3123bd5c"),
+    (3,    0x0d5, "files", "vbm3",  "abdd4f1a538202250bfe6ed1df8c1b4417c5c0faa809955695cddc1d722514b8"),
+    (3,    0x0f9, "free",  "vbm3",  "a0d154a9ab8403a072c210807f3240d8def2ff7db20eb86f936512387d9fd258"),
+    (3,    0x130, "files", "vbm3",  "5338222dc234fb8fccc17e0b03e4dd26bdeb690641f79809a9d05583ca9f442d"),
+    (3,    0x14d, "files", "vbm3",  "3aadd0f5df022badef17de4ef886d7f56b94d80c3d52549ca1f2dfb48a80114f"),
+    (9,    0x246, "read",  "vbm3",  "dfcbde6541368a707afb9507e8b21e08f00375ffe08b9906274116a85b292f7f"),
+    (9,    0x2c8, "write", "vbm3",  "750a83f1097d42f33dc63f1c2be7284204b913d57fadee617293b89860f570d4"),
+    (9,    0x2db, "files", "vbm3",  "efbbeea0549af3e94c3c84414db680cad522db572fcdd3de09c1d02dab6d9564"),
+    (9,    0x2ff, "free",  "vbm3",  "a0d154a9ab8403a072c210807f3240d8def2ff7db20eb86f936512387d9fd258"),
+    (194,  0x1b2, "read",  "vbm6",  "5746c879da19c2a3649e51f92612448f571d0d215ce02bf08f1d3dd350d0ecec"),
+    (194,  0x1fd, "write", "vbm6",  "bdc8b03388ad52198a6b6ec0c0e7a7ca538c5cb1f8c7c196dd248a67ee7d15b9"),
+    (194,  0x210, "files", "vbm6",  "8d6448dba3fb8419f5e1484ddfa30129de1a139053259b669f7689a517874f5e"),
+    (194,  0x234, "free",  "vbm6",  "a0d154a9ab8403a072c210807f3240d8def2ff7db20eb86f936512387d9fd258"),
+    (457,  0x2b5, "read",  "vbm14", "6c46773bb2023dbd2937ecb3a2c472c7eda1d727a0684d69091455d95c048b1b"),
+    (457,  0x2c2, "write", "vbm14", "a49c4ba1b4c024d38f71e273a996a6e610f5c8e300a52d0d8bb26bfbb6ce645a"),
+    (2378, 0x123, "read",  "vbm74", "2554af2cb15a02f4fb70dc3046f080f89de3456e5ed34562530c3dd1c3b8946f"),
+    (2378, 0x1a5, "write", "vbm74", "0e08f3e64533309e54e56deb1c0237a7bf2d409464559bd8c9783e536c6ebf1e"),
+    (2378, 0x1b8, "files", "vbm74", "2afd2fcb3feaea9cb78249705711c338d1357d39980a3a295da1766daf461b7f"),
+    (2378, 0x1dc, "free",  "vbm74", "a0d154a9ab8403a072c210807f3240d8def2ff7db20eb86f936512387d9fd258"),
+)
+
+
+def load_autoplay_payload(path):
+    """The autoplay payload (Card $00C000 on): a `.bin`, or a plain-text script (`.txt`: our own input list, decimal numbers and
+    button letters, no byte string): SLOT n b0..b50 (a Virtual BRAM slot's first 51 bytes, a comma list), ENTRY n ptr eq b4 (the dispatch table's
+    4-byte entry n), then the bytecode: V count buttons (frames), P count buttons (game passes), S area scene rng_hi rng_lo flags
+    (wait for the game's state), EOF. Buttons: letters of ABSTURDL, `-` none."""
+    path = Path(path)
+    if path.suffix != ".txt":
+        return path.read_bytes()
+    bit = {c: 1 << i for i, c in enumerate("ABSTURDL")}
+    btn = lambda s: 0 if s == "-" else sum(bit[c] for c in s)
+    slots, table, body = [bytearray(64) for _ in range(5)], bytearray(64), bytearray()
+    for line in path.read_text().splitlines():
+        w = line.split("#")[0].split()
+        if not w:
+            continue
+        if w[0] == "SLOT":
+            n = int(w[1])
+            nums = " ".join(w[2:]).replace(",", " ").split()
+            assert len(nums) == 51, f"{path}: SLOT {n} needs 51 numbers"
+            slots[n][:51] = bytes(int(x) for x in nums)
+        elif w[0] == "ENTRY":
+            n, ptr, eq, b4 = (int(x) for x in w[1:5])
+            table[n * 4:n * 4 + 4] = bytes((ptr & 0xFF, ptr >> 8, eq, b4))
+        elif w[0] in ("V", "P"):
+            n = int(w[1])
+            assert 1 <= n <= 127, f"{path}: count {n}"
+            body += bytes(((0x80 if w[0] == "P" else 0) | n, btn(w[2])))
+        elif w[0] == "S":
+            body += bytes([0x80] + [int(x) & 0xFF for x in " ".join(w[1:]).replace(",", " ").split()[:5]])
+        elif w[0] == "EOF":
+            body.append(0)
+        else:
+            raise AssertionError(f"{path}: unknown line {line!r}")
+    return b"".join(bytes(s) for s in slots) + bytes(table) + bytes(body)
+
+
 def main():
     out = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / "dist/disc"
     build = ROOT / "build"
@@ -383,48 +480,69 @@ def main():
     cfg = json.loads((ROOT / "src/modules.json").read_text())["disc"]
     for m in cfg:
         m["bank"], m["data_banks"] = int(m["bank"], 16), [int(d, 16) for d in m["data_banks"]]
-        for k in ("bank2", "bank3", "bank4", "chunk_bank"):
+        for k in ("bank2", "bank3", "bank4", "chunk_bank", "self_cold_bank", "self_cold2_bank"):
             if m.get(k) is not None:
                 m[k] = int(m[k], 16)
         m["blocks"] = m["block"] if isinstance(m["block"], list) else [m["block"]]
     cmods = [m for m in cfg if m.get("card")]
     mods = [m for m in cfg if not m.get("card")]
+    by_name = {o["name"]: o for o in mods}
+    for m in mods:      # a module's partners: the code bank of the module it is paired with, set as the constant it names
+        m["_pdefs"] = {k: f"${by_name[v]['bank']:02X}" for k, v in m.get("partners", {}).items() if v in by_name}
     code = lambda m: {m["bank"]} | ({m["bank2"]} if m.get("bank2") else set()) | ({m["bank3"]} if m.get("bank3") else set()) | ({m["bank4"]} if m.get("bank4") else set()) | ({m["chunk_bank"]} if m.get("chunk_bank") is not None and not m.get("chunks_checked") else set())
-    writes = lambda m: code(m) | set(m["data_banks"])
+    writes = lambda m: code(m) | set(m["data_banks"]) | ({m["self_cold_bank"]} if m.get("self_cold_bank") is not None else set()) | ({m["self_cold2_bank"]} if m.get("self_cold2_bank") is not None else set())
     for p in (ROOT / "src").glob("*.inc"):
         shutil.copyfile(p, build / p.name)
 
-    rows = [(m, b) for m in mods for b in m["blocks"]]
+    rows = [(m, b) for m in mods for b in m["blocks"]] or [({"name": "-", "bank": 0, "sector": 0, "data_banks": [], "blocks": [255]}, 255)]
+    assert len(rows) <= 16, f"{len(rows)} directory rows: dsame / dkill are 16-bit (max 16)"
     mask = lambda want: sum(1 << j for j, (o, _b) in enumerate(rows) if want(o))
     dsame = [mask(lambda o, m=m: o is m) for m, _b in rows]
-    dkill = [mask(lambda o, m=m: o is not m and bool(code(o) & writes(m))) for m, _b in rows]
-    dsbk = [int(SBANK in writes(m)) for m, _b in rows]
+    dkill = [mask(lambda o, m=m: o is not m and o["name"] != "-" and bool(code(o) & writes(m))) for m, _b in rows]
+    dsbk = [int(m["name"] != "-" and SBANK in writes(m)) for m, _b in rows]
     bands = any(m.get("bands") for m in mods)
-    dlrow = "dl:\t.db " + ", ".join("0" for _r in rows) + "\n"
     (build / "directory.inc").write_text(
         f"NMOD = {len(rows)}\n"
-        + "dblk:\t.db " + ", ".join(str(b) for _m, b in rows) + "\n"
-        + "dbank:\t.db " + ", ".join(str(m["bank"]) for m, _b in rows) + "\n"
         + "".join(f"D2MOD = {i}\nD2BANK = {m['bank2']}\nD2SEC = {m['sector2']}\n" for i, (m, _b) in enumerate(rows) if m.get("bank2"))
         + "".join(f"D3BANK = {m['bank3']}\nD3SEC = {m['sector3']}\n" for i, (m, _b) in enumerate(rows) if m.get("bank3"))
         + ("" if any(m.get("bank3") for m, _b in rows) else "D3BANK = 0\nD3SEC = 0\n")
         + "".join(f"D4BANK = {m['bank4']}\n" for i, (m, _b) in enumerate(rows) if m.get("bank4"))
         + ("" if any(m.get("bank4") for m, _b in rows) else "D4BANK = 0\n")
-        + ("" if any(m.get("bank2") for m, _b in rows) else "D2MOD = 255\nD2BANK = 0\nD2SEC = 0\n")
-        + ("" if bands else dlrow))
+        + ("" if any(m.get("bank2") for m, _b in rows) else "D2MOD = 255\nD2BANK = 0\nD2SEC = 0\n"))
+    (build / "dirdl.inc").write_text("dl:\t.db " + ", ".join("0" for _r in rows) + "\n")
+    (build / "dirsb.inc").write_text(
+        "dsbk:\t.db " + ", ".join(map(str, dsbk)) + "\n"
+        + "dl:\t.db " + ", ".join("0" for _r in rows) + "\n")
     (build / "dirsec.inc").write_text(
-        "\t.db " + ", ".join(str(m["sector"]) for m, _b in rows) + "\n"
-        + "dsame:\t.db " + ", ".join(map(str, dsame)) + "\n"
-        + "dkill:\t.db " + ", ".join(map(str, dkill)) + "\n"
-        + "dsbk:\t.db " + ", ".join(map(str, dsbk)) + "\n"
-        + (dlrow if bands else ""))
+        "dblk:\t.db " + ", ".join(str(b) for _m, b in rows) + "\n"
+        + "dbank:\t.db " + ", ".join(str(m["bank"]) for m, _b in rows) + "\n"
+        + "dsecl:\t.db " + ", ".join(str(m["sector"] & 0xFF) for m, _b in rows) + "\n"
+        + "dsech:\t.db " + ", ".join(str(m["sector"] >> 8) for m, _b in rows) + "\n"
+        + "dsamel:\t.db " + ", ".join(str(v & 0xFF) for v in dsame) + "\n"
+        + "dsameh:\t.db " + ", ".join(str(v >> 8) for v in dsame) + "\n"
+        + "dkilll:\t.db " + ", ".join(str(v & 0xFF) for v in dkill) + "\n"
+        + "dkillh:\t.db " + ", ".join(str(v >> 8) for v in dkill) + "\n")
 
     ho = [(m, next(o for o in mods if o["name"] == m["handoff"]["from"])) for m in mods if m.get("handoff")]
     hsyms = f"HFROM = ${ho[0][1]['bank']:02X}\nHTO = ${ho[0][0]['bank']:02X}\nHSCA = {ho[0][0]['handoff']['scenes'][0]}\nHSCB = {ho[0][0]['handoff']['scenes'][1]}\n" if ho else "HFROM = 0\nHTO = 0\nHSCA = $FF\nHSCB = $FF\n"
     h2 = [(m, next(o for o in mods if o["name"] == m["handoff2"]["to"])) for m in mods if m.get("handoff2")]
     h2syms = f"H2FROM = ${h2[0][0]['bank']:02X}\nH2TO = ${h2[0][1]['bank']:02X}\nH2SCA = {h2[0][0]['handoff2']['scenes'][0]}\nH2SCB = {h2[0][0]['handoff2']['scenes'][1]}\n" if h2 else "H2FROM = 0\nH2TO = 0\nH2SCA = $FF\nH2SCB = $FF\n"
 
-    img, sym = assemble(ROOT / "src/disc_boot.asm", build)
+    ap_path = CFG.get("autoplay")      # the hidden Autoplay: a plain-text input list (src/autoplay_script.txt), played from Card RAM
+    ap_blob = load_autoplay_payload(ROOT / ap_path) if ap_path else None
+    ap_sec, ap_nsec = 11900, ((len(ap_blob) + USER - 1) // USER if ap_blob else 0)
+    img, sym = assemble(ROOT / "src/disc_boot.asm", build, defs=({"AUTOPLAY": "1", "AP_VBLANK": "$9F6C"} if ap_blob else None))
+    ap_info = None
+    if ap_blob:
+        assert 16 <= len(ap_blob) <= 16384, "the Autoplay script must make 16..16384 bytes"
+        ap_img, ap_sym = assemble(ROOT / "src/autoplay.asm", build, defs={"AP_EN": f"${sym['ap_en']:04X}"})
+        assert ap_sym["ap_vblank_tramp"] == 0x9F6C and ap_sym["ap_active"] == 0x7FF9
+        assert ap_sym["end_ap_b0"] <= 0xA000 and ap_sym["end_ap_b1"] <= 0x8000 and ap_sym["end_ap_b2"] <= 0x638A and ap_sym["end_ap_b3"] <= 0x5000
+        assert ap_sym["end_ap_b4"] <= 0x5F00 and ap_sym["end_ap_b5"] <= 0x7F00
+        ap_info = (ap_sec, ap_nsec, ap_blob + bytes(ap_nsec * USER - len(ap_blob)),
+                   ap_img[0x1F6C:0x1F6C + (ap_sym["end_ap_b0"] - 0x9F6C)], ap_img[0x3F50:0x4000],
+                   ap_img[0x42FC:0x42FC + (ap_sym["end_ap_b2"] - 0x62FC)], ap_img[0x6E00:0x6E00 + (ap_sym["end_ap_b3"] - 0x4E00)],
+                   ap_img[0x9E00:0x9E00 + (ap_sym["end_ap_b4"] - 0x5E00)], ap_img[0xBE00:0xBE00 + (ap_sym["end_ap_b5"] - 0x7E00)], ap_sym)
     assert sym["SBANK"] == SBANK
     (build / "stubsyms.inc").write_text(
         f"STUB_T0OK = ${sym['t0ok']:04X}\nSTUB_MHOOK = ${sym['mhook']:04X}\nSTUB_CURMOD = ${sym['curmod']:04X}\n"
@@ -433,6 +551,7 @@ def main():
         f"STUB_SATW = ${stub_local(build, 'satwait', '.w'):04X}\nSTUB_ALLOCX = ${stub_local(build, 'allocstub', '.x'):04X}\n"
         + hsyms + h2syms + f"STUB_MCALL = ${sym['mcall']:04X}\n"
         + f"STUB_LASTMOD = ${sym['lastmod']:04X}\nSTUB_SATSKIP = ${sym['satskip']:04X}\n"
+        + f"STUB_ROWM = ${stub_local(build, 'rowstub', '.rm'):04X}\nSTUB_CURBLK = ${sym['curblk']:04X}\n"
         + f"STUB_XCALL = ${sym['xcall']:04X}\nSTUB_XR = {sym['XR']}\nSTUB_XE = {sym['XE']}\n")
     for m in cmods:
         card_module(m, build, img)
@@ -444,7 +563,7 @@ def main():
     sbpart2_raw = img[SBPART2[0]:SBPART2[1]].rstrip(b"\xff") if len(img) >= SBPART2[1] else b""
     sbpart2 = sbpart2_raw + bytes(0x400 - len(sbpart2_raw)) if sbpart2_raw else b""
     blob, blob2 = img[RUN1[0]:RUN1[1]].rstrip(b"\xff"), img[RUN2[0]:RUN2[1]]
-    halt = halt_blob(mods, build, sym, sbpart, rows, sbpart2=sbpart2)
+    halt = halt_blob(mods, build, sym, sbpart, rows, sbpart2=sbpart2, ap=ap_info[:2] if ap_info else None)
 
     cue = disc.parse_cue(ROOT / ".local/disc.cue")
     dt = disc.data_track(cue)
@@ -453,6 +572,33 @@ def main():
         sys.exit(f"{dt['file'].name}: not the dump this patch is made for (data track sha256 mismatch)")
     blobs = [site_proofs(m, rblob, trk, img, build) for m, rblob in zip(mods, blobs)]
 
+    used = {}
+    for m, rblob in zip(mods, blobs):
+        for lbl, secs, _data in mod_spans(m, rblob):
+            sset = set(secs)
+            assert sset <= FREE or sset <= FREE_TAIL, f"{m['name']}: {lbl} sectors {secs.start}-{secs.stop - 1} outside FREE and FREE_TAIL"
+            for s in secs:
+                assert s not in used, f"{m['name']} {lbl}: sector {s} overlaps {used[s]}"
+                used[s] = f"{m['name']} {lbl}"
+    cm_secs = {s for c in cmods for s in range(c["_cmsec"], c["_cmsec"] + len(c["_image"]) // USER)}
+    assert not (set(used) & cm_secs), f"module sectors {sorted(set(used) & cm_secs)} overlap card module"
+    if ap_info:
+        ap_secs = set(range(ap_info[0], ap_info[0] + ap_info[1]))
+        fr_pg = CFG["free_runs"]["pregen_store"]
+        assert fr_pg["sector"] <= ap_info[0] and ap_info[0] + ap_info[1] <= fr_pg["sector"] + fr_pg["count"], "Autoplay sectors outside the free run"
+        assert not (set(used) & ap_secs) and not (cm_secs & ap_secs), "Autoplay sectors overlap a module or the card module"
+    for m in mods:
+        if not m.get("_pgf"):
+            continue
+        ps, pd = m["_pgsec"], m["_pgdir"]
+        assert ps not in used, f"PGSEC {ps} overlaps {used[ps]}"
+        if (ROOT / "tools/pregen/pack17.py").is_file():
+            sys.path.insert(0, str(ROOT / "tools/pregen"))
+            import pack17
+            pblob, _pinfo = pack17.pack(str(dt["file"]), str(ROOT / "build/pregen"), m["_cbkey"], code=m.get("_seam"))
+            pg_secs = set(range(ps, pd + len(pblob) // USER))
+            assert not (set(used) & pg_secs), f"module sectors {sorted(set(used) & pg_secs)} overlap pregen store"
+            assert not (ap_info and ap_secs & pg_secs), "Autoplay sectors overlap the pre-generated store"
     changed = set()
     sec, off, want = SITES["ipl_exec"]
     assert hashlib.sha256(user_bytes(trk, sec, off, 16)).hexdigest().startswith(want)
@@ -470,22 +616,37 @@ def main():
             put(trk, sec + copy, off, bytes([0x20, sym[target] & 0xFF, sym[target] >> 8]), changed)
         assert not any(user_bytes(trk, HALTSEC + copy, 0, SLOT * USER))
         put(trk, HALTSEC + copy, 0, halt, changed)
+        if ap_info:
+            ap_sec, ap_nsec, ap_pad, ap_b0, ap_b1, ap_b2, ap_b3, ap_b4, ap_b5, ap_sym = ap_info
+            assert hashlib.sha256(user_bytes(trk, 450 + copy, 0x294, 16)).hexdigest().startswith("682edd16ce00a460"), "Autoplay joypad site differs"
+            put(trk, 450 + copy, 0x294, bytes([0x20, sym["ap_joy"] & 0xFF, sym["ap_joy"] >> 8]), changed)
+            assert set(user_bytes(trk, 456 + copy, 0x76C, len(ap_b0))) == {0xFF}, "Autoplay slot in sector 456 is not free"
+            put(trk, 456 + copy, 0x76C, ap_b0, changed)
+            assert set(user_bytes(trk, 460 + copy, 0x750, len(ap_b1))) == {0xFF}, "Autoplay slot in sector 460 is not free"
+            put(trk, 460 + copy, 0x750, ap_b1, changed)
+            assert hashlib.sha256(user_bytes(trk, 457 + copy, 0x2FC, 142)).hexdigest() == "35b6a8e0b3dc222557cc5c53727ba2b64e9b2e67853571ef08d3d2b8f99cb73c", "Autoplay replaced-routine site in sector 457 differs"
+            put(trk, 457 + copy, 0x2FC, ap_b2, changed)
+            assert set(user_bytes(trk, 3 + copy, 0x600, len(ap_b3))) == {0x00}, "Autoplay slot in sector 3 is not zero"
+            put(trk, 3 + copy, 0x600, ap_b3, changed)
+            assert set(user_bytes(trk, 196 + copy, 0x600, len(ap_b4))) == {0xFF}, "Autoplay slot in sector 196 is not free"
+            put(trk, 196 + copy, 0x600, ap_b4, changed)
+            assert set(user_bytes(trk, 2380 + copy, 0x600, len(ap_b5))) == {0xFF}, "Autoplay slot in sector 2380 is not free"
+            put(trk, 2380 + copy, 0x600, ap_b5, changed)
+            for bsec, boff, kind, pfx, want_sha in AP_BRAM_SITES:
+                assert hashlib.sha256(user_bytes(trk, bsec + copy, boff, 16)).hexdigest() == want_sha, f"Autoplay save-routine site {bsec + copy}:{boff:#x} differs"
+                put(trk, bsec + copy, boff + 1, ap_sym[f"{pfx}_{kind}"].to_bytes(2, "little"), changed)
         for m, rblob in zip(mods, blobs):
-            put(trk, m["sector"] + copy, 0, rblob + bytes(m["count"] * USER - len(rblob)), changed)
-            for ck, sec_k in (("_cold", "sector2"), ("_cold3", "sector3"), ("_cold4", "sector4")):
-                if m.get(ck):
-                    put(trk, m[sec_k] + copy, 0, m[ck] + bytes(SLOT * USER - len(m[ck])), changed)
-            if m.get("chunk"):
-                put(trk, m["chunk"] + copy, 0, m["_chunk"], changed)
-            if m.get("chunk2"):
-                put(trk, m["chunk2"] + copy, 0, m["_chunk2"] + bytes(USER - len(m["_chunk2"])), changed)
-            for ck in ("chunk3", "chunk4", "chunk5", "chunk6", "chunk7"):
-                if m.get(ck):
-                    for k in range(2):
-                        part = m["_" + ck][k * USER:(k + 1) * USER]
-                        put(trk, m[ck] + k + copy, 0, part + bytes(USER - len(part)), changed)
+            for lbl, secs, data in mod_spans(m, rblob):
+                is_tail = set(secs) <= FREE_TAIL
+                if copy != 0 and is_tail:
+                    continue
+                if not is_tail:
+                    assert not any(user_bytes(trk, secs.start + copy, 0, len(secs) * USER)), f"{m['name']} {lbl}: sectors {secs.start + copy}-{secs.stop - 1 + copy} are not all zero"
+                put(trk, secs.start + copy, 0, data, changed)
     for m in cmods:
         put(trk, m["_cmsec"], 0, m["_image"], changed)
+    if ap_info:
+        put(trk, ap_info[0], 0, ap_info[2], changed)
     store = None
     for m in mods:
         if m.get("_pgf"):
@@ -506,7 +667,7 @@ def main():
     write_disc(out, cue, dt, patched)
     print(f"{out}: the patched disc")
     if store and CFG.get("store_track_sha256"):
-        build_store_disc(out, cue, dt, patched, *store)
+        build_store_disc(out, cue, dt, patched, *store, used=used)
 
 
 if __name__ == "__main__":

@@ -35,7 +35,10 @@ FRAMES     = $2241
 HUDF       = $46BD
 TMODEL     = 0
 DARK       = $3224
-IDR        = $1402      ; bit 1: the VDC's interrupt masked
+MWR50      = 1          ; 1: set VDC MWR ($09) = $0050 while Scene 1 is engaged, restore $005A on exit/window/stand-down
+MENUST     = $3799
+TXTPAGE    = $2BFD
+IDR        = $1402
 IRQMASK    = $F5
 SPLITN     = $4B4B
 PASSMODE   = $6BC4
@@ -606,6 +609,11 @@ modinit:
 	sta s0ld
 	jsr c2load
 	jsr sigkarm
+	.if MWR50
+	php
+	jsr mwr_set5a
+	plp
+	.endif
 	bcs .make
 	rts
 .make:	tma #6                  ; shift tables: SHL[p][v] = (v << p) & $FF, SHR[p][v] = v >> (8 - p)
@@ -2449,7 +2457,11 @@ talloc:	ldx hand
 	clc
 	rts
 
-leave:	lda s0st
+leave:
+	.if MWR50
+	jsr mwr_set5a
+	.endif
+	lda s0st
 	beq .s0
 	jsr s0lvh
 .s0:	lda #$FF                ; (the same, on leaving the area)
@@ -2685,6 +2697,58 @@ gdst:	sta $8000,y
 	bpl gph_l
 	rts
 
+	.if MWR50
+mwr_on:	.db 0
+mwr_set50:	lda mwr_on
+	bne .x
+	bbs6 <SPLITS, .x
+	lda #1
+	sta mwr_on
+	php
+	sei
+	st0 #9
+	st1 #$50
+	st2 #$00
+	lda <VDCREG
+	sta $0000
+	plp
+.x:	rts
+mwr_set5a:	lda mwr_on
+	beq .x
+	stz mwr_on
+	php
+	sei
+	st0 #9
+	st1 #$5A
+	st2 #$00
+	lda <VDCREG
+	sta $0000
+	plp
+.x:	rts
+mwr_gate:	lda stood
+	bne .off
+	lda <$55
+	and #$C0
+	bne .off
+	lda SCENE
+	cmp #1
+	bne .off
+	lda WINDOW
+	ora MENUST
+	ora TXTPAGE
+	ora DARK
+	bne .off
+	lda ss
+	bne .off
+	lda setok
+	beq .off
+	sec
+	rts
+.off:	jsr mwr_set5a
+	clc
+	rts
+	.endif
+
 upsave:	phy
 	tsx
 	stx mainsp
@@ -2706,7 +2770,20 @@ lateups:	phy
 	jsr lateup
 	ply
 rts0:	rts
-upload:	lda stood
+upload:
+	.if MWR50
+	jsr mwr_gate
+	bcc .norm
+	lda done
+	cmp upass
+	bne .upl
+	jmp mwr_set50
+.upl:	jsr waitclr
+	jsr mwr_set50
+	jmp cdoup
+.norm:
+	.endif
+	lda stood
 	bne rts0
 	lda ss
 	beq uplist
@@ -3875,7 +3952,11 @@ unres:	tma #3
 
 
 ; ---------------------------------------------------------------- the stand-down (moved here from bank 0)
-vacate1:	lda stood
+vacate1:
+	.if MWR50
+	jsr mwr_set5a
+	.endif
+	lda stood
 	bne .x
 	lda #STDN
 	sta stood

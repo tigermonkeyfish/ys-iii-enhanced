@@ -44,6 +44,7 @@ BRPROBE    = 0
 BRLEV      = 0          ; 1: no upload ahead on the left walk's heavy pass (the bridge's lever; off: band 1 as measured)
 BANDON     = 1
 SPIRE      = 1
+MWR50      = 1          ; mwr50-probe: 1 = set VDC MWR ($09) to $0050 (SM=0, VM=0, 64x64 BAT) while engaged in bchk, restore $005A on stand-down/leave/handoff
 BANDT      = BAND0 + 3  ; the band's tables (at MPR4 while the band path runs): WIN, NW, MW, FW, PROP2
 
 NCOLS      = 136        ; near map columns reached (camera up to 752)
@@ -796,14 +797,14 @@ rowdraw:
 	lda #18
 	jsr call2
 	bcc .ext
-.game:	jsr dvz
+.game:	stz act
+	jsr dvz
 	.if PREB
 	jsr pdrop
 	.endif
 	stz ss                  ; (a setup under way restarts when the exterior comes back)
 	stz card
 	stz setok
-	stz act
 	jsr sprest
 	stz ROWGAME
 	inc wgame
@@ -1424,11 +1425,20 @@ handover:	lda act
 	jsr pdrop
 	.endif
 .x:	rts
-dvz:	stz dvalid
+dvz:	.if MWR50
+	lda #36
+	jmp call2
+	nop
+	nop
+	nop
+	nop
+	.else
+	stz dvalid
 	stz dvalid+1
 	stz dfull
 	stz dfull+1
 	rts
+	.endif
 
 ho_bl      = handover + 20     ; (quarry-handover: the low operand: 0 on the pass band 1 draws 624 going left: no let-go on that pass, hpas)
 ho_bh      = handover + 25     ; (handover's band test: its high operand, 0 while the bridge draws: with the low one in place the test lets
@@ -4563,6 +4573,9 @@ call_j:	jsr $FFFF
 	rts
 c2tab:	.dw modinit, ss_far, pooltab, einit, mwrite, leave, bclr, bchk, ss_end2, basechk, qho, qidle, prewarm_mixes, ginit2, bi_cam
 	.dw w3rdy2, ereset, bgrun
+	.if MWR50
+	.dw dvz2, mwr5a
+	.endif
 
 	.bank 1
 	.org C3ORG
@@ -6079,6 +6092,9 @@ leave:	jsr vxrest              ; (the band's borrowed runs back first, to the en
 	stz ss
 	stz card
 	jsr rall
+	.if MWR50
+	jsr mwr5a
+	.endif
 	jmp batc
 
 
@@ -6088,7 +6104,12 @@ bchk:	ldx set
 	php
 	bbs6 <SPLITS, .on
 	sei
-.on:	vsel 1
+.on:	.if MWR50
+	vsel 9
+	st1 #$50
+	st2 #$00
+	.endif
+	vsel 1
 	lda #$02
 	sta $0002
 	txa
@@ -6353,8 +6374,30 @@ bcol:	lda t0
 .x:	rts
 qho_fin:
 	sta STUB_CURMOD
+	.if MWR50
+	jsr mwr5a
+	.endif
 	lda #STUB_XR
 	jmp STUB_XCALL
+	.if MWR50
+mwr5a:	php
+	sei
+	st0 #9
+	st1 #$5A
+	st2 #$00
+	lda <VDCREG
+	sta $0000
+	plp
+	rts
+dvz2:	stz dvalid
+	stz dvalid+1
+	stz dfull
+	stz dfull+1
+	lda act
+	bne .r
+	jmp mwr5a
+.r:	rts
+	.endif
 c2end:
 	.if (c2end > MSAVE)
 	.fail
@@ -8175,6 +8218,10 @@ cpos:	jsr cmotion
 	beq camhand
 .w2:	jsr sprest              ; (act 1 with a run held, never seen: slice 1 stands down too, and takes back on an aligned pass)
 	stz act
+	.if MWR50
+	lda #38
+	jsr call2
+	.endif
 	lda pw_state
 	cmp #3
 	bcc .w3

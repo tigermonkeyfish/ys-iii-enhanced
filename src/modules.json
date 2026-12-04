@@ -1,9 +1,9 @@
 {
  "_comment": "Hashes and offsets only. baseline_sha256: the untouched data track (INDEX 01 onward of Track 02). release_track_sha256: the whole patched Track 02 file. hook_sites: sector of the first copy of the data layout (the second copy is +12288), byte offset in the sector's 2048 user bytes, length changed, SHA-256 prefix of the 16 original bytes there.",
  "baseline_sha256": "b0117ad34e70b0c9965884e94c7de00302d3aa728697d630e5602617b97d0bb5",
- "release_track_sha256": "b0bcce31177c8a648c43f04b50b95db35cec79757c76f5e6e3f9a18cb274f2ff",
- "store_track_sha256": "c0a2e1b2ab71197f8715f1e5f79fef826c22b81a2e8dc24609c198473c6a116d",
- "manifest_sha256": "1b442ee2d384caca9d9df82af3434093d3a2b2670a399a561aabf48fdce8e6e6",
+ "release_track_sha256": "624a4a8e0255a09d73a864eabf8dea794cda722b63ffdbf7d3b3ab4bcfc7f64d",
+ "store_track_sha256": "6aab83b8b74dd09ea88e83a21cea640285a0719df3c494937b79ebea419b2f1f",
+ "manifest_sha256": "c7ffa166fc629de7d0c087592cf8ffa7528cecc5c1b1db23c64241e75638f1b9",
  "free_runs": {
   "pregen_store": {
    "sector": 10562,
@@ -66,6 +66,7 @@
    "sha256_16": "f63332a4502e"
   }
  },
+ "autoplay": "src/autoplay_script.txt",
  "disc": [
   {
    "name": "redmont",
@@ -101,12 +102,80 @@
    ]
   },
   {
+   "name": "forest",
+   "source": "src/ilburns32.asm",
+   "block": 32,
+   "bank": "7E",
+   "sector": 12000,
+   "count": 4,
+   "self_cold": 12004,
+   "self_cold_bank": "79",
+   "self_cold2": 12104,
+   "self_cold2_bank": "7C",
+   "partners": {
+    "PARTNER_32XY": "ilburns32_xy"
+   },
+   "rebuilds_every_entry": true,
+   "data_banks": [
+    "69",
+    "6A",
+    "6B",
+    "6C",
+    "6D",
+    "6E",
+    "6F",
+    "70",
+    "71",
+    "72",
+    "73",
+    "74",
+    "75",
+    "76",
+    "77",
+    "78"
+   ]
+  },
+  {
+   "name": "ilburns32_xy",
+   "source": "src/ilburns32_xy.asm",
+   "block": 32,
+   "bank": "7A",
+   "sector": 12008,
+   "count": 4,
+   "self_cold": 12012,
+   "self_cold_bank": "7B",
+   "partners": {
+    "PARTNER_32": "forest"
+   },
+   "rebuilds_every_entry": true,
+   "data_banks": [
+    "69",
+    "6A",
+    "6B",
+    "6C",
+    "6D",
+    "6E",
+    "6F",
+    "70",
+    "71",
+    "72",
+    "73",
+    "74",
+    "75",
+    "76",
+    "77",
+    "78",
+    "79"
+   ]
+  },
+  {
    "name": "quarry",
    "source": "src/quarry.asm",
    "block": 24,
    "bank": "68",
    "sector": 213,
    "count": 4,
+   "rebuilds_every_entry": true,
    "chunk": 439,
    "chunk_bank": "79",
    "chunks_checked": true,
@@ -150,6 +219,7 @@
    "bank": "7F",
    "sector": 246,
    "count": 4,
+   "rebuilds_every_entry": true,
    "handoff2": {
     "to": "mine",
     "scenes": [
@@ -179,6 +249,7 @@
    "bank": "7E",
    "sector": 222,
    "count": 4,
+   "rebuilds_every_entry": true,
    "handoff": {
     "from": "quarry",
     "scenes": [
@@ -207,6 +278,7 @@
    "source": "src/shaft19.asm",
    "block": 24,
    "bank": "73",
+   "rebuilds_every_entry": true,
    "set": [
     "CARDMOD=1"
    ],
@@ -329,6 +401,159 @@
      16
     ]
    }
+  },
+  {
+   "name": "ilburns_balcony52",
+   "source": "src/ilburns_balcony52.asm",
+   "block": 34,
+   "bank": "7F",
+   "sector": 12100,
+   "count": 4,
+   "partners": {
+    "PARTNER_BANK": "ilburns_caves"
+   },
+   "rebuilds_every_entry": true,
+   "data_banks": [
+    "69",
+    "6A",
+    "6B",
+    "6C",
+    "6D",
+    "6E",
+    "6F",
+    "70",
+    "71"
+   ]
+  },
+  {
+   "name": "ilburns_caves",
+   "source": "src/ilburns_caves.asm",
+   "block": [
+    34,
+    36,
+    38,
+    46
+   ],
+   "bank": "7E",
+   "sector": 12020,
+   "count": 4,
+   "self_cold": 12024,
+   "self_cold_bank": "79",
+   "self_cold2": 12028,
+   "self_cold2_bank": "7C",
+   "partners": {
+    "PARTNER_65": "ilburns_shaft65",
+    "PARTNER_XY": "ilburns_lava_xy",
+    "PARTNER_63": "ilburns_climb63",
+    "PARTNER_52": "ilburns_balcony52"
+   },
+   "rebuilds_every_entry": true,
+   "data_banks": [
+    "69",
+    "6A",
+    "6B",
+    "6C",
+    "6D",
+    "6E",
+    "6F",
+    "70",
+    "71",
+    "72",
+    "73",
+    "74",
+    "75",
+    "76",
+    "77",
+    "78"
+   ]
+  },
+  {
+   "name": "ilburns_shaft65",
+   "source": "src/ilburns_shaft65.asm",
+   "block": 38,
+   "bank": "7F",
+   "sector": 12040,
+   "count": 4,
+   "partners": {
+    "PARTNER_BANK": "ilburns_caves"
+   },
+   "rebuilds_every_entry": true,
+   "data_banks": [
+    "6B",
+    "6C",
+    "6D",
+    "6E",
+    "6F",
+    "70",
+    "71",
+    "72",
+    "73"
+   ]
+  },
+  {
+   "name": "ilburns_lava_xy",
+   "source": "src/ilburns_lava_xy.asm",
+   "block": [
+    36,
+    46
+   ],
+   "bank": "7A",
+   "sector": 12060,
+   "count": 4,
+   "partners": {
+    "PARTNER_BANK": "ilburns_caves"
+   },
+   "rebuilds_every_entry": true,
+   "data_banks": [
+    "69",
+    "6A",
+    "6B",
+    "6C",
+    "6D",
+    "6E",
+    "6F",
+    "70",
+    "71",
+    "72",
+    "73",
+    "74",
+    "75",
+    "76",
+    "77",
+    "78"
+   ]
+  },
+  {
+   "name": "ilburns_climb63",
+   "source": "src/ilburns_climb63.asm",
+   "block": 36,
+   "bank": "7B",
+   "sector": 12080,
+   "count": 4,
+   "self_cold": 12084,
+   "self_cold_bank": "7C",
+   "partners": {
+    "PARTNER_CAVES": "ilburns_caves"
+   },
+   "rebuilds_every_entry": true,
+   "data_banks": [
+    "69",
+    "6A",
+    "6B",
+    "6C",
+    "6D",
+    "6E",
+    "6F",
+    "70",
+    "71",
+    "72",
+    "73",
+    "74",
+    "75",
+    "76",
+    "77",
+    "78"
+   ]
   }
  ]
 }

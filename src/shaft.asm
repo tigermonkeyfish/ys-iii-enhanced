@@ -83,8 +83,8 @@ NOSB       = 0          ; (experiment: satbody skipped on a pass of ours: its en
 NOCMAP     = 0          ; (experiment: the class map never written into the map bank)
 DARKWAIT   = 0          ; (experiment: the dark grown by this many frames, nothing else)
 IKEY       = 1          ; (shaft-join-020) 1: a new key whose mid-layer inputs equal the last whole images' keeps them (a door 28 <-> 29); 0: as r1c
-NODARK     = 0          ; (1: the setup in idle slices only, in lit play, as build a3 and r1c. 0, the default from shaft-join-020 (the owner's
-                        ; rule, 2026-11-12: smooth from the first lit frame, the loading extended): the setup in the DARK span at once)
+ACCACHE    = 1
+NODARK     = 0
 PREDINV    = 0          ; (experiment: the prediction the wrong way round: every heavy pass after an s = 0 pass goes to the guard)
 SLOWSET    = 0
 SPILL      = 0
@@ -1119,11 +1119,22 @@ setdark:	stz blk
 	sta dead
 	rts
 	.endif
+	.if ACCACHE
+	lda ss
+	beq .l
+	jsr ac_try_load
+	lda #1
+	sta indark
+	.endif
 .l:	lda ss
 	beq .e
 	jsr sstep
 	bra .l
-.e:	lda setok
+.e:
+	.if ACCACHE
+	stz indark
+	.endif
+	lda setok
 	beq .x
 	lda #1
 	sta live
@@ -2161,6 +2172,9 @@ s_mask:	lda mkon                ; the runs of a camera row whose mask is whole: 
 	lda #1
 	sta mdone
 	inc ss
+	.if ACCACHE
+	jsr ac_save_room
+	.endif
 .mkx:	rts
 .mk0:	lda smap
 	tam #6
@@ -2426,6 +2440,9 @@ s_tab:	ldx tk
 	lda #1
 	sta ikv
 	.endif
+	.if ACCACHE
+	jsr ac_save_shared
+	.endif
 	rts
 tk:	.db 0
 mkon:	.db 0
@@ -2618,6 +2635,310 @@ leave:	inc nleave
 	stz ROWGAME
 	stz zpend
 	rts
+
+	.if ACCACHE
+ac_ok:		.db 0
+ac_checked:	.db 0
+indark:		.db 0
+nchit:		.db 0
+ncmiss:		.db 0
+ac_sig:		.db "Y3SI_END"
+
+ac_detect:
+	lda ac_checked
+	bne .done
+	lda #1
+	sta ac_checked
+	stz ac_ok
+	lda $1AFF
+	cmp #$51
+	bne .done
+	lda $1A09
+	pha
+	lda $1A02
+	pha
+	stz $1A09
+	lda #$5A
+	sta $1A02
+	cmp $1A02
+	bne .rest
+	lda #$A5
+	sta $1A02
+	cmp $1A02
+	bne .rest
+	lda #1
+	sta ac_ok
+.rest:	pla
+	sta $1A02
+	pla
+	sta $1A09
+.done:	rts
+
+ac_p0_set:
+	stz $1A02
+	sta $1A03
+	sty $1A04
+	stz $1A05
+	stz $1A06
+	lda #1
+	sta $1A07
+	stz $1A08
+	lda #$11
+	sta $1A09
+	rts
+
+ac_wr_bytes:
+	stx t0
+	ldx #0
+.l:	lda ac_sig,x
+	sta $1A00
+	inx
+	cpx t0
+	bne .l
+	rts
+
+ac_cmp_bytes:
+	stx t0
+	ldx #0
+.l:	lda $1A00
+	cmp ac_sig,x
+	bne .bad
+	inx
+	cpx t0
+	bne .l
+	clc
+	rts
+.bad:	sec
+	rts
+
+ac_pg1:	stx t1
+	sty t2
+ac_pages:
+	lda t0
+	tam #4
+.pg:	lda #0
+.ch:	pha
+	ldx t3
+	bne .ld
+	sta .ti+1
+	ldx t1
+	stx .ti+2
+.ti:	tia $8000, $1A00, 32
+	bra .nx
+.ld:	sta .ta+3
+	ldx t1
+	stx .ta+4
+.ta:	tai $1A00, $8000, 32
+.nx:	pla
+	clc
+	adc #32
+	bne .ch
+	inc t1
+	dec t2
+	bne .pg
+	rts
+
+ac_sh_xfer:
+	sta t3
+	lda #$41
+	ldy #$01
+	jsr ac_p0_set
+	lda #IMG0
+	sta t0
+.bk:	ldx #$80
+	ldy #32
+	jsr ac_pg1
+	inc t0
+	lda t0
+	cmp #IMG0 + 6
+	bcc .bk
+	lda #WBANK
+	sta t0
+	ldx #$8C
+	ldy #3
+	bra ac_pg1
+
+ac_rm_xfer:
+	inc a
+	ldy #$02
+	jsr ac_p0_set
+	lda #LBANK
+	sta t0
+	ldx #$80
+	ldy #24
+	bra ac_pg1
+
+ac_room_slot:
+	lda SCENE
+	cmp #SHAFT
+	bne .s29
+	lda #$20
+	ldx #'8'
+	clc
+	rts
+.s29:	cmp #SHAFT2
+	bne .no
+	lda #$40
+	ldx #'9'
+	clc
+	rts
+.no:	sec
+	rts
+
+ac_save_shared:
+	lda indark
+	beq .x
+	lda ac_ok
+	beq .x
+	lda #'I'
+	sta ac_sig+3
+	lda #$40
+	ldy #$01
+	jsr ac_p0_set
+	ldx #4
+	jsr ac_wr_bytes
+	lda smap
+	sta $1A00
+	lda mlo
+	sta $1A00
+	lda mhi
+	sta $1A00
+	lda ncls
+	sta $1A00
+	lda #0
+	jsr ac_sh_xfer
+	ldx #8
+	jmp ac_wr_bytes
+.x:	rts
+
+ac_save_room:
+	lda indark
+	beq .x
+	lda ac_ok
+	beq .x
+	jsr ac_room_slot
+	bcs .x
+	pha
+	stx ac_sig+3
+	ldy #$02
+	jsr ac_p0_set
+	ldx #4
+	jsr ac_wr_bytes
+	ldx #0
+.k:	lda key,x
+	sta $1A00
+	inx
+	cpx #10
+	bne .k
+	lda ncls
+	sta $1A00
+	stz t3
+	pla
+	jsr ac_rm_xfer
+	ldx #8
+	jmp ac_wr_bytes
+.x:	rts
+
+ac_try_load:
+	jsr ac_detect
+	lda ac_ok
+	beq ac_done
+	lda ss
+	cmp #1
+	bne ac_try_room
+	lda #'I'
+	sta ac_sig+3
+	lda #$40
+	ldy #$01
+	jsr ac_p0_set
+	ldx #4
+	jsr ac_cmp_bytes
+	bcs ac_miss
+	lda $1A00
+	cmp smap
+	bne ac_miss
+	lda $1A00
+	cmp mlo
+	bne ac_miss
+	lda $1A00
+	cmp mhi
+	bne ac_miss
+	lda $1A00
+	beq ac_miss
+	cmp #NMAX + 1
+	bcs ac_miss
+	pha
+	lda #$04
+	ldy #$02
+	jsr ac_p0_set
+	ldx #8
+	jsr ac_cmp_bytes
+	bcs ac_miss_p
+	pla
+	sta ncls
+	lda #1
+	jsr ac_sh_xfer
+	stz tk
+	lda #5
+	sta ss
+.stab:	jsr s_tab
+	lda ss
+	cmp #5
+	beq .stab
+	jsr minit
+	bra ac_try_room
+ac_miss_p:	pla
+ac_miss:	inc ncmiss
+ac_done:	rts
+ac_try_room:
+	lda ss
+	cmp #6
+	bne ac_done
+	jsr ac_room_slot
+	bcs ac_done
+	pha
+	stx ac_sig+3
+	ldy #$02
+	jsr ac_p0_set
+	ldx #4
+	jsr ac_cmp_bytes
+	bcs ac_miss_p
+	ldx #0
+.rk0:	lda $1A00
+	cmp key,x
+	bne ac_miss_p
+	inx
+	cpx #10
+	bne .rk0
+	lda $1A00
+	cmp ncls
+	bne ac_miss_p
+	pla
+	pha
+	clc
+	adc #$19
+	ldy #$02
+	jsr ac_p0_set
+	ldx #8
+	jsr ac_cmp_bytes
+	bcs ac_miss_p
+	pla
+	ldx #1
+	stx t3
+	jsr ac_rm_xfer
+	ldx #5
+	lda #$FF
+.mf:	sta mrdy,x
+	dex
+	bpl .mf
+	lda #1
+	sta mdone
+	lda #7
+	sta ss
+	stz sr
+	inc nchit
+	rts
+	.endif
 
 codeend:
 	.if codeend > LOG

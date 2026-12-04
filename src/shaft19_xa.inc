@@ -1206,8 +1206,76 @@ s6dict:	tma #4
 	lda #DB_X
 	tam #4
 	lda scached
-	beq .mk
+	bne .sc
+	jmp .mk
+.sc:	lda #<(SKEYA + 5)
+	sta $1A02
+	lda #>(SKEYA + 5)
+	sta $1A03
+	lda #((SKEYA + 5) >> 16)
+	sta $1A04
+	lda $1A00
+	cmp altlay
+	bne .rb
 	jmp .up
+.rb:	lda altlay
+	beq .r0
+	lda #$13
+	ldx #$01
+	bra .rs
+.r0:	lda #$14
+	ldx #$FF
+.rs:	sta t2
+	stx t3
+	lda #<SWTA
+	sta t0
+	sta $1A32
+	lda #>SWTA
+	sta t1
+	sta $1A33
+	lda #(SWTA >> 16)
+	sta $1A34
+	sta $1A04
+	lda #<8976
+	sta swc
+	lda #>8976
+	sta swr
+.rlp:	ldx $1A30
+	lda $1A30
+	tay
+	cmp t2
+	bne .rc2
+	cpx #$70
+	bcs .rhit
+	bra .rnx
+.rc2:	dec a
+	cmp t2
+	bne .rnx
+	cpx #$40
+	bcs .rnx
+.rhit:	lda t0
+	ora #1
+	sta $1A02
+	lda t1
+	sta $1A03
+	tya
+	clc
+	adc t3
+	sta $1A00
+.rnx:	lda t0
+	clc
+	adc #2
+	sta t0
+	bcc .rn1
+	inc t1
+.rn1:	lda swc
+	bne .rn2
+	dec swr
+.rn2:	dec swc
+	lda swc
+	ora swr
+	bne .rlp
+	jmp .wlay
 .mk:	lda #$FF                ; SDMAP all none
 	clx
 .z:	sta SDMAP,x
@@ -1276,8 +1344,16 @@ s6dict:	tma #4
 	inc swph6
 	lda swph6
 	cmp #16
-	beq .up
+	beq .wlay
 	jmp .p
+.wlay:	lda #<(SKEYA + 5)
+	sta $1A02
+	lda #>(SKEYA + 5)
+	sta $1A03
+	lda #((SKEYA + 5) >> 16)
+	sta $1A04
+	lda altlay
+	sta $1A00
 .up:	jsr sdupl
 	pla
 	tam #4

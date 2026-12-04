@@ -3,7 +3,7 @@
 
     python3 tools/patch.py
 
-Writes dist/ys-iii-enhanced-0.2.0.xdelta, a VCDIFF patch (tools/vcdiff.py) from your
+Writes dist/ys-iii-enhanced-0.3.0.xdelta, a VCDIFF patch (tools/vcdiff.py) from your
 Track 02 file (.local/disc.cue) to the one tools/mkdisc.py built (dist/disc/). Its
 added data holds only bytes that differ from your file at their place. It then
 applies the patch with xdelta3 to the same file, compares the result with the build,
@@ -37,7 +37,7 @@ def main():
     want = cfg["release_track_sha256"]
     if sha(patched) != want:
         sys.exit(f"{patched.name}: not the expected build (sha256 {want}); no patch written")
-    out = dist / "ys-iii-enhanced-0.2.0.xdelta"
+    out = dist / "ys-iii-enhanced-0.3.0.xdelta"
     out.write_bytes(vcdiff.encode(base.read_bytes(), patched.read_bytes()))
     check = dist / "roundtrip.tmp"
     subprocess.run(["xdelta3", "-d", "-f", "-s", str(base), str(out), str(check)], check=True)

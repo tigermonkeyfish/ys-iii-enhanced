@@ -4,6 +4,12 @@
 
 BAT_SP   = $0100        ; BAT word of a space: palette 0, tile $100 (VRAM $1000)
 P        = $F8          ; (zero page, the card's CD arguments: nothing reads them again)
+Q        = $FA          ; (zero page, scratch pointer before cmload/preload)
+	.ifndef AUTOPLAY
+AUTOPLAY = 0
+APSEC    = 0
+APN      = 0
+	.endif
 	.include "haltsyms.inc"  ; (mkdisc, from the stub's symbols) SBOK: sbok's address; SBANK; SBGO: the stub bank's sbgo
 
 	.bank 0
@@ -18,42 +24,7 @@ boot:	lda #$68
 	bne halt
 	eor #$FF
 	bpl .t
-	lda $1AFF
-	cmp #$51
-	bne halt
-	lda #$5A
-	sta $1A32
-	cmp $1A32
-	bne halt
-	eor #$FF
-	sta $1A32
-	cmp $1A32
-	bne halt
-	lda #SBANK
-	tam #6
-	tii $A400, $C400, $400
-	tii $B000, $C800, $400
-	lda #1
-	sta SBOK
-	.if CMSEC
-	jsr cmload
-	.endif
-	.if PRELOAD
-	jsr preload             ; (the quarry's code, the mine's, at power-on: their entries read nothing; sector 1 of the slot)
-	.endif
-	lda #$40                ; the execute address, as the untouched disc's
-	sta <$08
-	stz <$07
-	lda #$53
-	sta <$F8
-	lda #$40
-	sta <$F9
-	sta <$FC
-	lda #$4C
-	sta <$FA
-	stz <$FB
-	lda #$84
-	jmp SBGO
+	jmp splash_boot
 
 halt:	sei
 	csh
@@ -185,11 +156,9 @@ LINE	.macro
 	.db \3, 0
 	.endm
 
-text:	LINE  8, 6, "ARCADE CARD REQUIRED"
-	LINE 11, 2, "SUPER CD / DUO + ARCADE DUO"
-	LINE 13, 3, "SYSTEM CARD 2 + ARCADE PRO"
-	LINE 15, 5, "OR TURBO EVERDRIVE PRO"
-	LINE 18, 7, "PLEASE SWITCH OFF"
+text:	LINE 11, 1, "SUPER SYSTEM CARD 3.0 REQUIRED"
+	LINE 13, 3, "(OR DUO / ARCADE CARD PRO)"
+	LINE 17, 7, "PLEASE SWITCH OFF"
 	.db $FF
 
 font:	.include "font.inc"
@@ -425,6 +394,7 @@ preload:	lda #$AC                ; (the quarry's resident area of the stub bank,
 	sta .e
 	beq *+5
 	jmp .pgn
+	jsr sp_tick             ; keep 16-bit VBlank count from wrapping during multi-chunk store reads
 .wb:	lda .pb
 	tam #4
 	ldy #4
@@ -633,7 +603,7 @@ cmload:	lda $1AFF
 	tam #3
 .x:	rts
 	.endif
-	.if PRELOAD | CMSEC
+	.if PRELOAD | CMSEC | AUTOPLAY
 cp_tia0:
 	pha
 	lda #$80
@@ -645,3 +615,520 @@ cp_tia0:
 	pla
 	rts
 	.endif
+
+	.org $B400
+SP_HOLD  = 150          ; minimum splash display duration in VBlanks (~2.5 s at 60 Hz)
+FRAMES   = $2241        ; System Card VBlank counter (incremented by BIOS IRQ1)
+
+SPLINE	.macro
+	.dw \1 * 64 + \2
+	.db \3, 0
+	.endm
+
+splash_boot:
+	stz AP_EN
+	stz sp_arc
+	.if AUTOPLAY
+	stz sp_ap_req
+	.endif
+	lda $1AFF
+	cmp #$51
+	bne .noarc
+	lda #$5A
+	sta $1A32
+	cmp $1A32
+	bne .noarc
+	eor #$FF
+	sta $1A32
+	cmp $1A32
+	bne .noarc
+	inc sp_arc
+.noarc:
+	lda #SBANK              ; copy stub bank parts in 256B pages so VBlank IRQ is never delayed
+	tam #6
+	lda #$A4
+	ldx #$C4
+	jsr sp_cp4
+	lda #$B0
+	ldx #$C8
+	jsr sp_cp4
+	lda #1
+	sta SBOK
+
+	; Wait for VBlank, blank display (keeping VBlank IRQ enabled), switch to 320x240 40-col
+	jsr sp_wvbl
+	sei
+	lda #$08                ; BG off, sprites off, VBlank IRQ on
+	jsr sp_setcr
+	lda #$01
+	sta $0400
+	ldx #LOW(vdcregs320)
+	ldy #HIGH(vdcregs320)
+	jsr sp_vdc
+	stz $0402
+	stz $0403
+	stz $0404
+	stz $0405
+	lda #$FF
+	sta $0404
+	lda #$01
+	sta $0405
+	stz $0402
+	sta $0403
+	stz $0404
+	stz $0405
+	cli
+
+	jsr sp_clrbat
+
+	; Upload font at tile $100: 64 glyphs ($20-$5F from devfont.inc), 1 blank ($60), 26 lowercase ($61-$7A)
+	stz <P
+	lda #$10
+	sta <P + 1
+	jsr sp_mawr
+	lda #LOW(font)
+	sta <P
+	lda #HIGH(font)
+	sta <P + 1
+	ldx #64
+	jsr sp_glyphs
+	sei
+	ldy #16                 ; blank tile $140 for ASCII $60 (`)
+.g60:	st1 #0
+	st2 #0
+	dey
+	bne .g60
+	cli
+	lda #LOW(font_lc)
+	sta <P
+	lda #HIGH(font_lc)
+	sta <P + 1
+	ldx #26
+	jsr sp_glyphs
+
+	lda sp_arc
+	bne .tfull
+	lda #LOW(sp_txt_lim)
+	sta <Q
+	lda #HIGH(sp_txt_lim)
+	sta <Q + 1
+	bra .tdraw
+.tfull:	lda #LOW(sp_txt_full)
+	sta <Q
+	lda #HIGH(sp_txt_full)
+	sta <Q + 1
+.tdraw:	jsr sp_text
+
+	; Show splash on next VBlank (BXR = 4 for Found so both odd-length lines center to the pixel)
+	jsr sp_wvbl
+	sei
+	lda #7
+	sta <$F7
+	sta $0000
+	lda sp_arc
+	beq .bx0
+	lda #4
+.bx0:	sta $0002
+	stz $0003
+	lda #$88                ; BG on, sprites off, VBlank IRQ on
+	jsr sp_setcr
+	lda #2
+	sta <$F7
+	sta $0000
+	lda FRAMES
+	sta sp_last
+	stz sp_el
+	stz sp_el + 1
+	cli
+
+	.if CMSEC
+	lda sp_arc
+	beq .nocm
+	jsr cmload
+	jsr sp_tick
+.nocm:
+	.endif
+	.if PRELOAD
+	jsr preload
+	jsr sp_tick
+	.endif
+
+	; Hold splash until SP_HOLD (150) VBlanks (~2.5 s) have elapsed; SELECT+II arms hidden Autoplay
+.hold:	jsr sp_tick
+	.if AUTOPLAY
+	lda sp_arc
+	beq .noap
+	bit AP_EN
+	bmi .noap
+	lda sp_ap_req
+	beq .noap
+	lda #$80
+	sta AP_EN               ; arm hidden Autoplay + Virtual BRAM for this session
+	jsr apload
+	jsr sp_tick
+	lda #LOW(sp_txt_ap)
+	sta <Q
+	lda #HIGH(sp_txt_ap)
+	sta <Q + 1
+	jsr sp_text
+	lda sp_el + 1
+	bne .ap_ext
+	lda sp_el
+	cmp #(SP_HOLD - 60)
+	bcc .noap
+.ap_ext:
+	stz sp_el + 1
+	lda #(SP_HOLD - 60)
+	sta sp_el
+.noap:
+	.endif
+	lda sp_el + 1
+	bne .hdone
+	lda sp_el
+	cmp #SP_HOLD
+	bcc .hold
+.hdone:
+
+	jsr sp_wvbl
+	sei
+	lda #$08                ; BG off, sprites off, VBlank IRQ on
+	jsr sp_setcr
+	stz $0402
+	stz $0403
+	stz $0404
+	stz $0405
+	stz $0404
+	stz $0405
+	stz $0402
+	lda #$01
+	sta $0403
+	stz $0404
+	stz $0405
+	lda #$04
+	sta $0400
+	ldx #LOW(vdcregs)
+	ldy #HIGH(vdcregs)
+	jsr sp_vdc
+	cli
+
+	jsr sp_clrbat
+	stz <P
+	lda #$10
+	sta <P + 1
+	jsr sp_mawr
+	ldx #91
+.clrf:	sei
+	ldy #16
+.clrf1:	st1 #0
+	st2 #0
+	dey
+	bne .clrf1
+	cli
+	dex
+	bne .clrf
+
+	jsr sp_wvbl
+	sei
+	lda #$88
+	jsr sp_setcr
+	lda #2
+	sta <$F7
+	sta $0000
+	cli
+	lda #$40                ; the execute address, as the untouched disc's
+	sta <$08
+	stz <$07
+	lda #$53
+	sta <$F8
+	lda #$40
+	sta <$F9
+	sta <$FC
+	lda #$4C
+	sta <$FA
+	stz <$FB
+	lda #$84
+	jmp SBGO
+
+; Copy 4 pages (1024B) from A:$00 to X:$00 in 256B chunks
+sp_cp4:	sta .t + 2
+	stx .t + 4
+	ldy #4
+.t:	tii $A400, $C400, $0100
+	inc .t + 2
+	inc .t + 4
+	dey
+	bne .t
+	rts
+
+	.if AUTOPLAY
+apload:	tma #3
+	pha
+	tma #4
+	pha
+	stz $1A09
+	stz $1A02
+	lda #$C0
+	sta $1A03
+	stz $1A04
+	stz $1A05
+	stz $1A06
+	lda #1
+	sta $1A07
+	stz $1A08
+	lda #$11
+	sta $1A09
+	lda #LOW(APSEC)
+	sta ap_sec
+	lda #HIGH(APSEC)
+	sta ap_sec + 1
+	lda #APN
+	sta ap_rem
+.lp:	lda ap_rem
+	beq .r
+	cmp #4
+	bcc .c1
+	lda #4
+.c1:	sta ap_chk
+	stz <$FC
+	lda ap_sec + 1
+	sta <$FD
+	lda ap_sec
+	sta <$FE
+	lda #3
+	sta <$FF
+	lda #$69
+	sta <$FA
+	lda ap_chk
+	sta <$F8
+	jsr $E009
+	cmp #0
+	bne .r
+	lda #$69
+	tam #4
+	lda ap_chk
+	asl a
+	asl a
+	asl a
+	tay
+	jsr cp_tia0
+	lda ap_sec
+	clc
+	adc ap_chk
+	sta ap_sec
+	bcc .s1
+	inc ap_sec + 1
+.s1:	lda ap_rem
+	sec
+	sbc ap_chk
+	sta ap_rem
+	bra .lp
+.r:	pla
+	tam #4
+	pla
+	tam #3
+	rts
+ap_sec:	.dw 0
+ap_rem:	.db 0
+ap_chk:	.db 0
+	.endif
+
+sp_wvbl:
+	lda FRAMES
+.w:	cmp FRAMES
+	beq .w
+	rts
+
+; Accumulate elapsed VBlanks since sp_last into 16-bit sp_el
+sp_tick:
+	.if AUTOPLAY
+	lda $2228               ; latch SELECT ($04) + II ($02) at any point during splash / preload
+	and #$06
+	cmp #$06
+	bne .no_rq
+	lda #1
+	sta sp_ap_req
+.no_rq:
+	.endif
+	lda FRAMES
+	tax
+	sec
+	sbc sp_last
+	beq .x
+	stx sp_last
+	clc
+	adc sp_el
+	sta sp_el
+	bcc .x
+	inc sp_el + 1
+.x:	rts
+
+sp_setcr:
+	sta <$F3
+	stz <$F4
+	ldx #5
+	stx <$F7
+	stx $0000
+	sta $0002
+	stz $0003
+	rts
+
+; Load (reg, lo, hi) VDC register table at X/Y until $FF, updating <$F7 (caller holds SEI)
+sp_vdc:	stx <P
+	sty <P + 1
+	cly
+.l:	lda [P],y
+	bmi .x
+	sta <$F7
+	sta $0000
+	iny
+	lda [P],y
+	sta $0002
+	iny
+	lda [P],y
+	sta $0003
+	iny
+	bra .l
+.x:	rts
+
+; IRQ-safe MAWR = P, register select left on VWR (#2) with <$F7 synced
+sp_mawr:
+	sei
+	stz <$F7
+	stz $0000
+	lda <P
+	sta $0002
+	lda <P + 1
+	sta $0003
+	lda #2
+	sta <$F7
+	sta $0000
+	cli
+	rts
+
+sp_clrbat:
+	stz <P
+	stz <P + 1
+	jsr sp_mawr
+	ldx #32
+.r:	sei
+	ldy #64
+.c:	st1 #LOW(BAT_SP)
+	st2 #HIGH(BAT_SP)
+	dey
+	bne .c
+	cli
+	dex
+	bne .r
+	rts
+
+; Upload X 1bpp 8x8 glyphs from [P] into VRAM (plane 0 set, planes 1-3 zero), 1 glyph per atomic slice
+sp_glyphs:
+.g:	sei
+	ldy #8
+.row:	lda [P]
+	sta $0002
+	st2 #0
+	inc <P
+	bne .r1
+	inc <P + 1
+.r1:	dey
+	bne .row
+	ldy #8
+.pad:	st1 #0
+	st2 #0
+	dey
+	bne .pad
+	cli
+	dex
+	bne .g
+	rts
+
+; Write list of SPLINE entries at [Q] (ending with $FF) into BAT
+sp_text:
+	cly
+.ln:	lda [Q],y
+	cmp #$FF
+	beq .done
+	sta <P
+	iny
+	lda [Q],y
+	sta <P + 1
+	iny
+	jsr sp_mawr
+	sei
+.ch:	lda [Q],y
+	beq .eol
+	sec
+	sbc #$20
+	sta $0002
+	st2 #HIGH(BAT_SP)
+	iny
+	bra .ch
+.eol:	cli
+	iny
+	bra .ln
+.done:	rts
+
+sp_arc:	.db 0
+	.if AUTOPLAY
+sp_ap_req:	.db 0
+	.endif
+sp_last:	.db 0
+sp_el:	.dw 0
+
+vdcregs320:
+	.db $06, $00, $00       ; own: RCR off
+	.db $07, $00, $00       ; own: BXR
+	.db $08, $00, $00       ; own: BYR
+	.db $09, $10, $00       ; own: MWR 64 x 32
+	.db $0A, $03, $04       ; own: HSR HSW=3 (4 chars), HDS=4 (5 chars)
+	.db $0B, $27, $06       ; own: HDR HDW=$27 (40 chars = 320px), HDE=6 (7 chars)
+	.db $0C, $02, $0F       ; own: VPR
+	.db $0D, $EF, $00       ; own: VDW 240 lines
+	.db $0E, $F6, $00       ; own: VCR
+	.db $0F, $00, $00       ; own: DCR
+	.db $FF
+
+sp_txt_full:
+	SPLINE 13, 11, "Arcade Card Found -"
+	SPLINE 15,  5, "FULL Parallax Smoothing ENABLED"
+	.db $FF
+
+sp_txt_lim:
+	SPLINE 13,  8, "Arcade Card NOT Found -"
+	SPLINE 15,  7, "LIMITED Parallax Smoothing"
+	.db $FF
+	.if AUTOPLAY
+sp_txt_ap:
+	SPLINE 18,  6, "Autoplay Mode (Virtual BRAM)"
+	.db $FF
+	.endif
+
+; own: 5x7 lowercase 'a'-'z' glyphs (ASCII $61-$7A), 8 rows per glyph, matching devfont.inc
+font_lc:
+	.db $00, $00, $38, $04, $3C, $44, $3C, $00	; own: a
+	.db $40, $40, $78, $44, $44, $44, $78, $00	; own: b
+	.db $00, $00, $38, $44, $40, $44, $38, $00	; own: c
+	.db $04, $04, $3C, $44, $44, $44, $3C, $00	; own: d
+	.db $00, $00, $38, $44, $7C, $40, $38, $00	; own: e
+	.db $18, $20, $78, $20, $20, $20, $20, $00	; own: f
+	.db $00, $00, $3C, $44, $44, $3C, $04, $38	; own: g
+	.db $40, $40, $78, $44, $44, $44, $44, $00	; own: h
+	.db $10, $00, $30, $10, $10, $10, $38, $00	; own: i
+	.db $08, $00, $18, $08, $08, $08, $48, $30	; own: j
+	.db $40, $40, $48, $50, $60, $50, $48, $00	; own: k
+	.db $30, $10, $10, $10, $10, $10, $38, $00	; own: l
+	.db $00, $00, $68, $54, $54, $54, $54, $00	; own: m
+	.db $00, $00, $78, $44, $44, $44, $44, $00	; own: n
+	.db $00, $00, $38, $44, $44, $44, $38, $00	; own: o
+	.db $00, $00, $78, $44, $44, $78, $40, $40	; own: p
+	.db $00, $00, $3C, $44, $44, $3C, $04, $04	; own: q
+	.db $00, $00, $58, $64, $40, $40, $40, $00	; own: r
+	.db $00, $00, $3C, $40, $38, $04, $78, $00	; own: s
+	.db $20, $20, $78, $20, $20, $24, $18, $00	; own: t
+	.db $00, $00, $44, $44, $44, $44, $3C, $00	; own: u
+	.db $00, $00, $44, $44, $44, $28, $10, $00	; own: v
+	.db $00, $00, $44, $44, $54, $54, $28, $00	; own: w
+	.db $00, $00, $44, $28, $10, $28, $44, $00	; own: x
+	.db $00, $00, $44, $44, $44, $3C, $04, $38	; own: y
+	.db $00, $00, $7C, $08, $10, $20, $7C, $00	; own: z

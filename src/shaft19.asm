@@ -70,7 +70,8 @@ PLG        = PLUG & BANK5 ; (the plug engages only on the card class with the fi
 PBX        = PBM & PLG  ; (r19-plug-bitmap in this build)
 HUDX       = 1
 HUDS       = HUDX & PLG
-DB_SW      = $69        ; data: the screen's backdrop words (16 x 32 words at $8000)
+MWR50      = 1
+DB_SW      = $69
 	.if CARDMOD
 DB_CLS     = $6C        ; data: the near window's backdrop class, eight bit shifts x 1 KB ($6A is outside M; $6C was a4's DB_TILE, named by no code)
 CMB0       = $73        ; the main bank (the arm copies it from the card, STUB_CURMOD while in charge)
@@ -335,6 +336,7 @@ rb:	.db 0
 own:	.db 0
 nlo:	.db 0           ; the near word: code + nlo, high nhs + carry (the row routine's operands, saved by cpymaps)
 nhs:	.db 0
+altlay:	.db 0
 wbank:	.db 0
 alim1:	.db 0
 ourst:	.db 0, 0        ; per SAT page: our first entry, the entry after our last (0: none)
@@ -1117,16 +1119,8 @@ layout:	pha
 	lda OP_MIDLO
 	cmp #$40
 	bne .no
-	lda OP_MIDHI
-	cmp #$02
-	bne .no
 	lda OP_NLO
 	cmp #$E0
-	bne .no
-	lda OP_NH1
-	clc
-	adc OP_NH2
-	cmp #$01
 	bne .no
 	lda OP_NOFF
 	bne .no
@@ -1135,13 +1129,56 @@ layout:	pha
 	bne .no
 	lda OP_STRH
 	bne .no
-	pla
+	lda OP_MIDHI
+	sec
+	sbc #$02
+	cmp #2
+	bcs .no
+	tax
+	lda OP_NH1
+	clc
+	adc OP_NH2
+	bcs .no
+	dec a
+	stx t0
+	cmp t0
+	bne .no
+	lda eng
+	ora rechk
+	beq .pre
+	cpx altlay
+	beq .ok
+	bra .no
+.pre:	stx altlay
+.ok:	pla
 	clc
 	rts
 .no:	lda #8
 	sta fail
 	pla
 	sec
+	rts
+
+rnhadj:	cmp #3
+	bcc .s
+	cmp #5
+	bcs .s
+	clc
+	adc altlay
+.s:	sta th
+	rts
+
+; shift spages entries $37..$43 by +$10 when altlay != 0 (called from .bank 2 allocmk)
+spgadj:	lda altlay
+	beq .raw
+	lda spages,x
+	cmp #$37
+	bcc .s
+	cmp #$44
+	bcs .s
+	adc #$10
+.s:	rts
+.raw:	lda spages,x
 	rts
 
 gmid:	.ds 5
@@ -4413,7 +4450,7 @@ rnext:	inc cil
 	lda runl,x
 	sta tl
 	lda runh,x
-	sta th
+	jsr rnhadj
 	lda runc,x
 	sta rleft
 	inc rr
@@ -5209,7 +5246,7 @@ tclones:	lda $3C00
 .c:	ldx t6
 	lda rsrc,x
 	sta tl
-	lda #1
+	lda nhs
 	sta th
 	jsr rdbuf
 	ldy #7
@@ -5381,7 +5418,7 @@ allocmk:	clx
 	cpx #48
 	bne .l
 .e:	ldx #0
-.p:	lda spages,x
+.p:	jsr spgadj
 	cmp t0
 	bcs .f
 	inx
@@ -9655,7 +9692,17 @@ hudin:	ldx #8
 	dex
 	bpl .v
 	plp
-.x:	lda #20                 ; (bank 4) xset2, the caller's call
+.x:	.if MWR50
+	php
+	sei
+	st0 #9
+	st1 #$50
+	st2 #$00
+	lda <VDCREG
+	sta $0000
+	plp
+	.endif
+	lda #20                 ; (bank 4) xset2, the caller's call
 	jmp cold4
 hudout:	php
 	sei
@@ -9683,7 +9730,14 @@ hudout:	php
 	sta HTAIL,x
 	dex
 	bpl .v
-.x:	plp
+.x:	.if MWR50
+	st0 #9
+	st1 #$5A
+	st2 #$00
+	lda <VDCREG
+	sta $0000
+	.endif
+	plp
 	lda #14
 	jmp cold4
 hsum:	lda #<htmp
